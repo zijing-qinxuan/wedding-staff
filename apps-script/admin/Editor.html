@@ -70,6 +70,7 @@
   .people-list li { border-bottom:1px solid var(--line); }
   .people-list button:hover,.suggestions button:hover,.member-tag:hover { background:var(--bg); border-color:var(--gold); }
   .period-preview { padding-inline-start:.75rem; }
+  .reference-image-preview img { display:block; width:min(100%,28rem); height:auto; border-radius:.35rem; }
   .task-lines { padding-inline-start:1.25rem; }
   .task-lines summary { font-weight:500; }
   .entry-tools { margin:.25rem 0 .6rem; }
@@ -254,7 +255,7 @@ function renderPreview() {
   if (!visibleDraft) return;
   if (!session) {
     const url = new URL(model.siteUrl);
-    url.searchParams.set('staff-editor', '6');
+    url.searchParams.set('staff-editor', '7');
     const nonce = crypto.randomUUID();
     url.hash = 'staff-preview=' + nonce;
     const frame = node('iframe');
@@ -1536,6 +1537,82 @@ function removeDeletedWorkLinks(data, previous) {
   }
 }
 
+function referenceImageUrl(value) {
+  const local = /^(?:\.\/)?images\/(?:[a-z0-9_-][a-z0-9_.-]*\/)*[a-z0-9_-][a-z0-9_.-]*$/i.test(value);
+  if (!local && !/^https:\/\//i.test(value)) return;
+  try {
+    const base = new URL(model.siteUrl);
+    if (!base.pathname.endsWith('/')) base.pathname += '/';
+    const url = new URL(value,base);
+    if (!url.username && !url.password && (url.protocol === 'https:' || local && url.origin === base.origin)) return url.href;
+  } catch {
+    return;
+  }
+}
+
+function renderReferenceImages(parent, period, preferred) {
+  const section = node('details');
+  section.className = 'period-options';
+  section.open = preferred;
+  const title = node('summary','參考圖片');
+  const entries = node('div');
+  entries.className = 'entries';
+  const spec = model.schema.fields.teams.item.fields.periods.item.fields.referenceImages.item;
+
+  function draw(openIndex) {
+    entries.replaceChildren();
+    for (const [index,image] of (period.referenceImages || []).entries()) {
+      const row = node('details');
+      row.open = index === openIndex;
+      const heading = node('summary');
+      const updateHeading = () => {
+        heading.textContent = (image.hidden ? '已隱藏｜' : '') + (image.title || '新參考圖片');
+      };
+      updateHeading();
+      const name = textEditor('圖片名稱',image.title,(value) => { image.title = value; updateHeading(); });
+      const preview = node('div');
+      preview.className = 'reference-image-preview';
+      preview.setAttribute('aria-live','polite');
+      const url = textEditor('圖片網址',image.url,(value) => { image.url = value.trim(); preview.replaceChildren(); });
+      url.control.placeholder = 'images/圖片檔名.webp';
+      const caption = textEditor('圖片說明',image.description,(value) => { image.description = value; },true);
+      row.append(heading,name.field,url.field,caption.field);
+      renderField(row,spec.fields.hidden,image,'hidden',['hidden'],transaction.data);
+      row.lastElementChild.addEventListener('input',updateHeading);
+      row.append(button('預覽圖片',() => {
+        const resolved = referenceImageUrl(image.url);
+        if (!resolved) {
+          preview.replaceChildren(node('p','請輸入 images/ 開頭的圖片路徑或完整的 HTTPS 網址。'));
+          return;
+        }
+        const picture = node('img');
+        picture.alt = image.title || '參考圖片預覽';
+        picture.referrerPolicy = 'no-referrer';
+        picture.hidden = true;
+        const status = node('p','正在載入圖片…');
+        picture.onload = () => { status.remove(); picture.hidden = false; };
+        picture.onerror = () => { status.textContent = '無法載入圖片，請檢查路徑及網站部署。'; };
+        preview.replaceChildren(status,picture);
+        picture.src = resolved;
+      }),preview);
+      entryTools(row,period.referenceImages,index,image.title || '參考圖片',(next) => {
+        if (!period.referenceImages.length) delete period.referenceImages;
+        draw(next);
+      });
+      entries.append(row);
+    }
+  }
+  section.append(title,entries,button('新增參考圖片',() => {
+    if (!period.referenceImages) period.referenceImages = [];
+    period.referenceImages.push(fresh(spec));
+    draw(period.referenceImages.length - 1);
+    entries.lastElementChild?.querySelector('input')?.focus();
+  }));
+  parent.append(section);
+  draw();
+  if (preferred) transaction.focus = title;
+}
+
 function renderTeamWork(parent, team, data, preferred) {
   const section = node('section');
   section.className = 'editor-section';
@@ -1630,12 +1707,15 @@ function renderTeamWork(parent, team, data, preferred) {
         period.items.push(id ? { id:fresh(id), text:'' } : { text:'' });
         renderTasks(period.items.length - 1);
         transaction.focus?.focus();
-      }),options);
+      }));
+      const showImages = row.open && preferred?.[2] === 'referenceImages';
+      renderReferenceImages(preview,period,showImages);
+      preview.append(options);
       row.append(title,preview);
       periods.append(row);
       updateTitle();
       renderTasks(taskIndex);
-      if (row.open && taskIndex === undefined) transaction.focus = when.control;
+      if (row.open && taskIndex === undefined && !showImages) transaction.focus = when.control;
     });
   }
   section.append(node('h3','工作內容'),periods,button('新增工作時段',() => {
@@ -1818,8 +1898,9 @@ function editRecord(area, id, field, target = {}, create = false) {
     const period = source?.period || original.periods.filter((item) => !item.hidden)[target.periodIndex];
     if (period) {
       const sourceIndex = source?.index ?? -1;
-      preferred = sourceIndex >= 0 ? ['periods',original.periods.indexOf(period),'items',sourceIndex,'text']
-        : ['periods',original.periods.indexOf(period),'label'];
+      preferred = field === 'referenceImages' ? ['periods',original.periods.indexOf(period),'referenceImages']
+        : sourceIndex >= 0 ? ['periods',original.periods.indexOf(period),'items',sourceIndex,'text']
+          : ['periods',original.periods.indexOf(period),'label'];
     }
   }
   edit(title, (parent, data) => {
@@ -1996,11 +2077,48 @@ function showLibrary() {
     ['套用 12 月 26 日婚宴安排', () => showReceptionUpdate()]
   ] : [
     ['工作組別及未顯示的組別', () => showRecords('team',draft.teams,'工作組別')],
+    ['加入兩張布置示意圖', showSetupReferences],
     ['直播機位', () => showRecords('camera',draft.cameraPositions,'直播機位')],
     ...['management','assignments','ceremony','avCues','avChecklist','photoGroups','photoServices','cleanup','venues','seating']
       .map((area) => [areas[area][0], () => editArea(area)])
   ];
   optionsList(body, actions, ([, select]) => select(), ([title]) => title);
+}
+
+function addSetupReferences(data) {
+  const presets = [
+    ['photo-table','相片桌組','相片桌布置示意圖','images/photo-table.webp',
+      '請參考示意圖擺放照片、相框、相簿及花藝裝飾，依照現場桌面大小及實際物資彈性調整。'],
+    ['dessert','甜點組','甜點桌布置示意圖','images/dessert-table.webp',
+      '請參考示意圖布置桌布、甜點展示架、飲料、餐具及裝飾，依照實際甜點種類及物資彈性調整。']
+  ];
+  return presets.map(([teamId,teamName,title,url,description]) => {
+    const team = data.teams.find(({id}) => id === teamId);
+    const id = 'setup-' + teamId;
+    if (team?.periods.some(({referenceImages}) =>
+      referenceImages?.some((image) => image.id === id || referenceImageUrl(image.url) === referenceImageUrl(url)))) {
+      return teamName + '已有這張參考圖片，保留目前設定。';
+    }
+    const morning = team?.periods.find((period) => {
+      if (period.hidden) return false;
+      const label = [scheduleEvents(data).find(({id}) => id === period.scheduleId)?.time,period.label].filter(Boolean).join(' ');
+      return /上午|早上|^(?:0?[6-9]|1[01]):/.test(label) && period.items.some((item) =>
+        /相片桌|甜點桌/.test(typeof item === 'string' ? item : [item.role,item.text].join(' ')));
+    });
+    if (!morning) return teamName + '目前找不到對應的上午布置時段，可在組別編輯中選擇時段新增。';
+    if (!morning.referenceImages) morning.referenceImages = [];
+    morning.referenceImages.push({ id,title,url,description });
+    return teamName + '｜' + morning.label + '｜' + title;
+  });
+}
+
+function showSetupReferences() {
+  edit('加入兩張布置示意圖',(parent,data) => {
+    parent.append(node('p','圖片會加到現有組別的上午布置時段。套用後可預覽，核對後再儲存草稿。'));
+    const list = node('ul');
+    for (const result of addSetupReferences(data)) list.append(node('li',result));
+    parent.append(list);
+  });
 }
 
 function appendReceptionWarnings(body, warnings) {

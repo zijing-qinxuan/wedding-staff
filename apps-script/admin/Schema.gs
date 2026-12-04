@@ -42,7 +42,12 @@ function staffSchema_() {
     periods: list('各時段工作', obj('工作時段', {
       label: text('時段或工作名稱'), scheduleId: eventRef('連結總流程時間'),
       hidden: bool('此時段僅供管理者查看'),
-      items: list('工作內容', workItem)
+      items: list('工作內容', workItem),
+      referenceImages: list('參考圖片', obj('參考圖片', {
+        id: id('圖片 ID'), title: text('圖片名稱'),
+        url: { type: 'imageUrl', label: '圖片網址', maxLength: 2048 },
+        description: text('圖片說明', true), hidden: hide
+      }), true)
     })), notes: { ...tasks('重要注意事項'), optional: true },
     internalNote: privateText('內部備註')
   });
@@ -221,6 +226,9 @@ function validateStaff_(data) {
     if (field.type === 'status' && !statuses.includes(value)) errors.push(path + '：狀態無效');
     if (field.type === 'id' && !idPattern.test(value)) errors.push(path + '：ID 格式有誤');
     if (field.type === 'rowKey' && !/^[a-zA-Z0-9:-]{1,210}$/.test(value)) errors.push(path + '：工作列格式有誤');
+    if (field.type === 'imageUrl' && !staffImageUrl_(value)) {
+      errors.push(path + '：請輸入 images/ 開頭的圖片路徑或完整的 HTTPS 網址。');
+    }
     if (['person', 'team', 'event', 'work', 'assignment', 'cue', 'camera'].includes(field.type)) refs.push([field.type, value, path]);
     if (field.type === 'text' && !field.private) {
       for (const token of value.matchAll(tokenPattern)) refs.push(['person', token[1], path]);
@@ -237,6 +245,9 @@ function validateStaff_(data) {
     return ids;
   }
   const teams = [...data.teams, ...(data.reception.groups || [])];
+  teams.forEach(({periods}) => periods.forEach(({referenceImages}) => {
+    if (referenceImages) index(referenceImages, '參考圖片');
+  }));
   const events = data.schedule.flatMap(({ events }) => events);
   const teamWork = teams.flatMap(({ periods }) => periods.flatMap(({ items }) => items.filter((item) => item?.id)));
   const eventWork = events.flatMap(({ work }) => work || []);
@@ -272,6 +283,12 @@ function validateStaff_(data) {
   });
   if (errors.length) throw new Error(errors.slice(0, 22).join('\n'));
   if (JSON.stringify(data).length > 240000) throw new Error('資料超過單一版本容量。');
+}
+
+function staffImageUrl_(value) {
+  const local = /^(?:\.\/)?images\/(?:[a-z0-9_-][a-z0-9_.-]*\/)*[a-z0-9_-][a-z0-9_.-]*$/i;
+  const https = /^https:\/\/[a-z0-9][a-z0-9.-]*(?::\d{1,5})?(?:[/?#][^\s\\<>"']*)?$/i;
+  return local.test(value) || https.test(value);
 }
 
 function confirmedAssignment_(record) {

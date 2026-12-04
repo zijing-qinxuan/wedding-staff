@@ -173,6 +173,7 @@ const staffPersonalGuide = (() => {
     });
     const roles = new Map();
     const rows = new Map();
+    const references = [];
     const compact = (text) => text.trim().replace(/[。.]$/, "");
     const sameSource = (name, from) => name === from || name === from + "組";
     const triggerKey = (value = "") => value.replace(/服務/g, "").replace(/[後時]$/, "");
@@ -242,6 +243,9 @@ const staffPersonalGuide = (() => {
 
       for (const period of team.periods || []) {
         if (period.hidden) continue;
+        if (active && period.referenceImages?.some((image) => !image.hidden)) {
+          references.push({ team:team.name,images:period.referenceImages.filter((image) => !image.hidden) });
+        }
         const owner = names.heading(period.label);
         let label = owner?.label || (owner ? "" : period.label);
         const fallback = team.id === "backdrop-photo-print" ? backdropFallback : 7;
@@ -406,7 +410,7 @@ const staffPersonalGuide = (() => {
       }
       return 0;
     });
-    return { name: names.byId.get(personId), roles: [...roles.values()], tasks };
+    return { name: names.byId.get(personId), roles: [...roles.values()], tasks, references };
   }
 
   return { build, timeline, minute, phaseNames };

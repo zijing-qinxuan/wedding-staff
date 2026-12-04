@@ -922,3 +922,45 @@ test("ceremony merge reuses existing duties and cues, preserves the draft, and p
   assert.deepEqual(server.json().data,review);
   assert(server.rpc("load").history.some(({version}) => version === official.published.version));
 });
+
+test("setup image presets only augment the matching morning periods and stay isolated until publication", () => {
+  const server = simulate();
+  const initial = clone(require("../data.js"));
+  const first = server.rpc("initialize",{ revision:0,data:initial });
+  const release = server.rpc("publish",{ revision:first.revision });
+  const prior = server.json().data;
+  const draft = clone(release.draft);
+  const editor = read("apps-script/admin/Editor.html").split("<script>")[1].split("</script>")[0].replace(/\nreload\(\);\s*$/,"");
+  const apply = vm.runInNewContext(editor + `
+    model = { siteUrl:"https://example.test/wedding-staff/" }; addSetupReferences
+  `, { document:{ getElementById:() => ({ addEventListener() {} }) },window:{ addEventListener() {} },URL });
+  const loaded = (snapshot,id) => snapshot.teams.find((team) => team.id === id).periods[0].referenceImages;
+  assert.equal(apply(draft).length,2);
+  assert.equal(loaded(draft,"photo-table")[0].url,"images/photo-table.webp");
+  assert.equal(loaded(draft,"dessert")[0].url,"images/dessert-table.webp");
+  const compare = clone(draft);
+  for (const id of ["photo-table","dessert"]) delete compare.teams.find((team) => team.id === id).periods[0].referenceImages;
+  assert.deepEqual(compare,release.draft);
+  loaded(draft,"photo-table")[0].title = "自訂相片桌說明";
+  assert(apply(draft).every((line) => line.includes("已有")));
+  assert.equal(loaded(draft,"photo-table").length,1);
+  const saved = server.rpc("save",{ revision:release.revision,data:draft });
+  assert.deepEqual(server.json().data,prior);
+  const preview = server.rpc("preview",{ data:server.rpc("load").draft });
+  const photoTeam = preview.teams.find(({id}) => id === "photo-table");
+  assert.equal(loaded(preview,"photo-table")[0].title,"自訂相片桌說明");
+  assert(staffPersonalGuide.build(preview,photoTeam.memberIds[0]).references.some(({team}) => team === photoTeam.name));
+  assert.equal(staffPersonalGuide.build(preview,"zi-yi").references.length,0);
+  loaded(saved.draft,"dessert")[0].hidden = true;
+  const next = server.rpc("save",{ revision:saved.revision,data:saved.draft });
+  const visible = server.rpc("preview",{ data:next.draft });
+  assert.doesNotMatch(JSON.stringify(visible),/images\/dessert-table\.webp/);
+  assert.match(JSON.stringify(server.rpc("load").draft),/images\/dessert-table\.webp/);
+  server.rpc("publish",{ revision:next.revision });
+  assert.deepEqual(server.json().data,visible);
+  assert(server.rpc("load").history.some(({version}) => version === release.published.version));
+  for (const url of ["javascript:alert(1)","data:image/png,abcd","//example.test/a.webp","images/../a.webp","https://user@example.test/a.webp"]) {
+    loaded(next.draft,"photo-table")[0].url = url;
+    assert.throws(() => api.validateStaff_(next.draft),/圖片網址/,url);
+  }
+});

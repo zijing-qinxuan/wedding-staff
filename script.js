@@ -23,6 +23,14 @@
   let openPerson;
   let returnPoint;
   const personalDialog = find("personal-guide");
+  const imageViewer = find("reference-image-viewer");
+  let imageTrigger;
+
+  imageViewer.addEventListener("close", () => {
+    find("reference-image-content").replaceChildren();
+    if (imageTrigger?.isConnected) imageTrigger.focus({ preventScroll: true });
+    imageTrigger = null;
+  });
 
   function editAt(parent, label, target, caption = "編輯") {
     if (!editSelection) return;
@@ -428,6 +436,62 @@
     return null;
   }
 
+  function renderSetupImages(parent, sources, { id, target, label } = {}) {
+    const images = (sources || []).flatMap((image) => {
+      if (image.hidden || !image.url) return [];
+      try {
+        const url = new URL(image.url, document.baseURI);
+        return url.protocol === "https:" || (url.protocol === "http:" && url.origin === location.origin)
+          ? [{ ...image, url: url.href }] : [];
+      } catch {
+        return [];
+      }
+    });
+    if (images.length) {
+      const gallery = fold(label || "查看布置示意圖", id);
+      gallery.classList.add("setup-reference");
+      let loaded = false;
+      gallery.addEventListener("toggle", () => {
+        if (!gallery.open || loaded) return;
+        loaded = true;
+        for (const image of images) {
+          const figure = element("figure", "setup-figure");
+          const preview = element("button", "setup-preview");
+          preview.type = "button";
+          preview.setAttribute("aria-label", "放大查看" + image.title);
+          preview.setAttribute("aria-haspopup", "dialog");
+          const picture = element("img");
+          picture.alt = image.title;
+          picture.loading = "lazy";
+          picture.decoding = "async";
+          picture.referrerPolicy = "no-referrer";
+          picture.src = image.url;
+          picture.onerror = () => {
+            preview.disabled = true;
+            preview.replaceChildren(element("span", "muted", "圖片暫時無法載入"));
+          };
+          preview.append(picture);
+          preview.onclick = () => {
+            const full = picture.cloneNode();
+            full.loading = "eager";
+            find("reference-image-title").textContent = image.title;
+            find("reference-image-content").replaceChildren(full);
+            imageTrigger = preview;
+            imageViewer.showModal();
+          };
+          const caption = element("figcaption");
+          caption.append(element("strong", "", image.title));
+          paragraph(caption, image.description);
+          figure.append(caption,preview);
+          gallery.append(figure);
+        }
+        paragraph(gallery, "示意圖僅供布置參考，展示物品可依現場調整。", "muted");
+      });
+      parent.append(gallery);
+    }
+    if (target) editAt(parent, "參考圖片", target, "編輯參考圖片");
+  }
+
   function renderWork(parent, team, { showTitle, omit = [], showStorage = true } = {}) {
     const work = element("div", "team-work");
     work.dataset.teamId = team.id;
@@ -449,6 +513,8 @@
       const time = eventsById.get(scheduleId)?.time;
       return {
         label: time ? time + "　" + label : label,
+        referenceImages: period.referenceImages,
+        periodIndex,
         items: items.flatMap((item, itemIndex) => {
           const text = staffExecution.text(item);
           if (!text || typeof item === "string" && omit.includes(text)) return [];
@@ -490,8 +556,8 @@
       const next = entry.rank === null ? -1 : periods.findIndex((period) => period.rank !== null && period.rank > entry.rank);
       periods.splice(next < 0 ? periods.length : next, 0, entry);
     });
-    periods.forEach(({ label, items }) => {
-      if (!items.length) return;
+    periods.forEach(({ label, items, referenceImages, periodIndex }) => {
+      if (!items.length && !referenceImages?.length) return;
       const block = element("div", "work-period");
       const tasks = list(items.map(({ text }) => text));
       items.forEach((row, index) => {
@@ -509,8 +575,15 @@
         }
         editAt(task, "工作內容", target);
       });
-      block.append(element("h5", "", label), tasks);
-      work.append(block);
+      if (items.length) block.append(tasks);
+      renderSetupImages(block,referenceImages,{
+        id: periodIndex === undefined ? undefined : "setup-" + team.id + "-" + periodIndex,
+        target: referenceImages?.length ? { area:"team", id:team.id, field:"referenceImages", periodIndex } : undefined
+      });
+      if (block.childElementCount) {
+        block.prepend(element("h5", "", label));
+        work.append(block);
+      }
     });
     if (team.notes?.length) {
       if (team.notes.length < 3) work.append(list(team.notes));
@@ -1018,6 +1091,9 @@
         roles.append(item);
       });
       body.append(element("h3", "", "組別與職責"), roles);
+    }
+    for (const { team, images } of guide.references) {
+      renderSetupImages(body,images,{ label:team + "｜查看布置示意圖" });
     }
     body.append(element("h3", "", "工作安排"));
     if (!guide.tasks.length) paragraph(body, "目前沒有已公布的個人或組別工作安排。", "muted");
