@@ -189,9 +189,10 @@ const staffPersonalGuide = (() => {
       timing.order.push(kind === "工作交接" ? -1 : 0);
       const content = names.display(text);
       const place = options.place || "";
-      const key = [kind, compact(content), timing.when, place].join("\0");
+      const deadline = options.deadline || "";
+      const key = [kind, compact(content), timing.when, place, deadline].join("\0");
       const previous = rows.get(key);
-      if (!previous) rows.set(key, { ...timing, kind, scopes: [scope], text: content, place });
+      if (!previous) rows.set(key, { ...timing, kind, scopes: [scope], text: content, place, ...(deadline ? { deadline } : {}) });
       else if (!previous.scopes.some(({ title }) => title === scope.title)) previous.scopes.push(scope);
     }
 
@@ -247,6 +248,8 @@ const staffPersonalGuide = (() => {
           references.push({ team:team.name,images:period.referenceImages.filter((image) => !image.hidden) });
         }
         const owner = names.heading(period.label);
+        const periodRoster = roster.periodAssignment(period);
+        if (roster.assignedPeople(periodRoster).includes(personId)) role(scope, "時段指定人員");
         let label = owner?.label || (owner ? "" : period.label);
         const fallback = team.id === "backdrop-photo-print" ? backdropFallback : 7;
         if (fallback !== 7 && !period.scheduleId && phase(label) === 7 && minute(label) === null) {
@@ -259,14 +262,15 @@ const staffPersonalGuide = (() => {
           const slot = execution?.programByWork?.get(item?.id);
           const timing = { ...options, scheduleId: slot?.eventId || assignment?.scheduleId || period.scheduleId, fallback,
             programOrder:slot?.index,time:item?.time || slot?.item.time,timeStatus:!item?.time && slot?.item.timeStatus,
-            place: assignment?.place || (!settings.venues ? item?.place || team.place : "") };
-          const assigned = roster.assignedPeople(item);
+            deadline:item?.deadline, place: assignment?.place || (!settings.venues ? item?.place || team.place : "") };
+          const effective = roster.workAssignment(item,period);
+          const assigned = roster.assignedPeople(effective);
           const when = item?.phase || slot?.item.trigger || slot?.item.title ||
             (item?.id && assignment?.scheduleId !== period.scheduleId ? "" : label);
-          if (!roster.usesTeamRoster(item)) {
+          if (!roster.usesTeamRoster(item) || periodRoster) {
             if (assigned.includes(personId)) {
               if (item.role) role(scope, item.role);
-              else if (!active) role(scope, item.leaderId === personId ? "工作負責人" : "工作人員");
+              else if (!active && effective === item) role(scope, item.leaderId === personId ? "工作負責人" : "工作人員");
               add(scope, "個人分工", text, when, timing);
             }
             return;

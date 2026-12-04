@@ -966,3 +966,60 @@ test("setup image presets only augment the matching morning periods and stay iso
     assert.throws(() => api.validateStaff_(next.draft),/圖片網址/,url);
   }
 });
+
+test("individual and period assignments remain independent through save, preview and publication", () => {
+  const server = simulate();
+  const input = clone(require("../data.js"));
+  const first = server.rpc("initialize",{ revision:0,data:input });
+  const release = server.rpc("publish",{ revision:first.revision });
+  const original = server.json().data;
+  const draft = clone(release.draft);
+  const dessert = draft.teams.find(({id}) => id === "dessert");
+  const period = dessert.periods.find(({items}) => items.some((item) => item?.id === "dessert-clear"));
+  const task = period.items.find(({id}) => id === "dessert-clear");
+  const text = task.text;
+  const originalFloral = draft.teams.find(({id}) => id === "floral");
+  const floral = clone(originalFloral);
+  const assignment = (snapshot,id) => {
+    const execution = staffExecution.collect(snapshot,staffPersonalGuide);
+    return staffPersonalGuide.build(snapshot,id,{execution});
+  };
+  assert(assignment(original,"ya-lin").tasks.some((item) => item.text === text));
+  task.memberIds = ["qiong-zhi"];
+  task.deadline = "17:15";
+  period.memberIds = ["ya-lin"];
+  period.items.push({ id:"period-default-fixture",text:"這筆工作沿用時段指派" });
+  const draftSave = server.rpc("save",{ revision:release.revision,data:draft });
+  assert.deepEqual(original,server.json().data);
+  const loaded = server.rpc("load").draft;
+  assert.deepEqual(loaded.teams.find(({id}) => id === "floral"),floral);
+  assert(loaded.people.some(({id}) => id === "ya-lin"));
+  const preview = server.rpc("preview",{data:loaded});
+  const plan = staffExecution.collect(preview,staffPersonalGuide);
+  const aTask = plan.groups.flatMap(({rows}) => rows).find(({work}) => work?.id === task.id);
+  assert.deepEqual(staffExecution.people(aTask),["qiong-zhi"]);
+  assert.equal(aTask.deadline,"17:15");
+  const inherited = plan.groups.flatMap(({rows}) => rows).find(({work}) => work?.id === "period-default-fixture");
+  assert(inherited.periodAssigned);
+  assert.deepEqual(staffExecution.people(inherited),["ya-lin"]);
+  const yaLin = assignment(preview,"ya-lin");
+  assert(!yaLin.tasks.some((item) => item.text === text));
+  assert(yaLin.tasks.some((item) => item.text === "這筆工作沿用時段指派"));
+  assert(yaLin.roles.some(({title}) => title === floral.name));
+  assert.equal(assignment(preview,"qiong-zhi").tasks.find((item) => item.text === text).deadline,"17:15");
+  const savedPublish = server.rpc("publish",{ revision:draftSave.revision });
+  assert.deepEqual(server.json().data,preview);
+
+  task.memberIds = [];
+  const empty = server.rpc("preview",{data:draft});
+  assert(!assignment(empty,"ya-lin").tasks.some((item) => item.text === text));
+  assert(!assignment(empty,"qiong-zhi").tasks.some((item) => item.text === text));
+  assert(assignment(empty,"ya-lin").tasks.some((item) => item.text === "這筆工作沿用時段指派"));
+  delete task.memberIds;
+  const restored = server.rpc("preview",{data:draft});
+  assert(assignment(restored,"ya-lin").tasks.some((item) => item.text === text));
+  task.hidden = true;
+  const hidden = server.rpc("preview",{data:draft});
+  assert(!assignment(hidden,"ya-lin").tasks.some((item) => item.text === text));
+  assert(savedPublish.history.some(({version}) => version === release.published.version));
+});

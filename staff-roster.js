@@ -13,6 +13,14 @@ const staffRoster = (() => {
     return !work?.role?.trim() && !work?.leaderId && !Array.isArray(work?.memberIds) && !isPending(work);
   }
 
+  function periodAssignment(period) {
+    return period?.leaderId || Array.isArray(period?.memberIds) ? period : undefined;
+  }
+
+  function workAssignment(work, period) {
+    return usesTeamRoster(work) ? periodAssignment(period) || work : work;
+  }
+
   function workText(value) {
     if (typeof value === "string") return value;
     if (!value || value.hidden) return "";
@@ -46,7 +54,7 @@ const staffRoster = (() => {
     return [...named, ...base];
   }
 
-  return { assignedPeople, isPending, usesTeamRoster, teamRoles, workText };
+  return { assignedPeople, isPending, usesTeamRoster, periodAssignment, workAssignment, teamRoles, workText };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = staffRoster;

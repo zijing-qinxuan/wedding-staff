@@ -51,16 +51,18 @@ const staffExecution = (() => {
       const group = groups.get(key);
       group.reception ||= reception;
       const identity = JSON.stringify([row.text.trim().replace(/[。.]$/, ""), row.team?.id || row.scope,
-        row.time, row.place, row.leaderId, row.memberIds]);
+        row.time, row.deadline, row.place, row.leaderId, row.memberIds]);
       if (!row.work?.id && group.rows.some((item) => item.identity === identity)) return;
       group.rows.push({ ...row, identity, reception });
     }
     const rowsFor = (team, period, value, periodIndex, itemIndex) => {
       const work = typeof value === "string" ? { text: value } : value;
       const source = linked.get(work?.id);
+      const assignment = roster.workAssignment(work, period);
       return {
-        text: text(value), work, team, place: place(work, team), leaderId: work?.leaderId, reception: banquetTeams.has(team.id),
-        memberIds: work?.memberIds, scheduleId: source?.eventId || period.scheduleId,
+        text: text(value), work, team, place: place(work, team), leaderId: assignment?.leaderId, reception: banquetTeams.has(team.id),
+        memberIds: assignment?.memberIds, periodAssigned: assignment !== work, scheduleId: source?.eventId || period.scheduleId,
+        deadline: work?.deadline,
         time: work?.time || (!source && timing.minute(period.label) !== null ? period.label : ""),
         phase: work?.phase || (!source ? period.label : ""),
         key: work?.id ? "work:" + work.id : ["team",team.id,periodIndex,itemIndex].join(":"),
@@ -86,7 +88,7 @@ const staffExecution = (() => {
           const row = {
             text: text(item), work: item, team, scope: event.title, place: place(item, team, event.reception),
             leaderId: item.leaderId, memberIds: item.memberIds, scheduleId: event.id,
-            time: item.time, phase: item.phase, target, key: "event-work:" + item.id, reception: event.reception
+            time: item.time, deadline: item.deadline, phase: item.phase, target, key: "event-work:" + item.id, reception: event.reception
           };
           standalone.push(row);
           registered.set(event.id + "\0" + index, row);

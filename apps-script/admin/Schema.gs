@@ -13,8 +13,9 @@ function staffSchema_() {
   const tasks = (label) => list(label, text('說明'));
   const execution = {
     leaderId: person('工作負責人', true),
-    memberIds: list('工作人員', person('人員'), true),
-    place: text('工作地點', true), time: text('工作時間', true), phase: text('工作階段', true)
+    memberIds: list('工作指定人員', person('人員'), true),
+    place: text('工作地點', true), time: text('工作時間', true),
+    deadline: text('工作完成期限', true), phase: text('工作階段', true)
   };
   const workRole = {
     role: text('角色名稱', true), status: { ...status, label: '指派狀態', optional: true }
@@ -41,6 +42,7 @@ function staffSchema_() {
     status, hidden: hide, indexHidden: bool('從工作分配索引隱藏'),
     periods: list('各時段工作', obj('工作時段', {
       label: text('時段或工作名稱'), scheduleId: eventRef('連結總流程時間'),
+      leaderId: person('時段負責人', true), memberIds: list('時段指定人員', person('人員'), true),
       hidden: bool('此時段僅供管理者查看'),
       items: list('工作內容', workItem),
       referenceImages: list('參考圖片', obj('參考圖片', {

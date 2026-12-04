@@ -205,7 +205,7 @@
       const rows = element("ul", "execution-rows");
       const assignments = [];
       for (const row of group.rows) {
-        const key = JSON.stringify([row.team?.id, row.scope, row.leaderId, row.memberIds, row.time, row.phase, row.place,
+        const key = JSON.stringify([row.team?.id, row.scope, row.leaderId, row.memberIds, row.time, row.deadline, row.phase, row.place, row.periodAssigned,
           Boolean(row.coordinating), Boolean(row.handoff)]);
         if (assignments.at(-1)?.key === key) assignments.at(-1).tasks.push(row);
         else assignments.push({ key, tasks: [row] });
@@ -216,24 +216,26 @@
         const responsibility = element("div", "execution-responsibility");
         const name = row.team?.name || row.scope;
         if (name) responsibility.append(element("strong", "", name));
-        const useRoster = group.reception && staffRoster.usesTeamRoster(row.work || row);
+        const canUseRoster = !row.periodAssigned && staffRoster.usesTeamRoster(row.work || row);
+        const useRoster = group.reception && canUseRoster;
         const leader = row.leaderId || (useRoster ? row.team?.leaderId : "");
         const assigned = [...new Set(row.memberIds?.length ? row.memberIds : useRoster ? row.team?.memberIds || [] : [])]
           .filter((id) => id !== leader);
         if (leader) {
-          personParagraph(responsibility, row.coordinating ? "統籌 " : row.handoff ? "交接 " : "負責人 ", leader, "", "muted");
+          personParagraph(responsibility, row.coordinating ? "統籌 " : row.handoff ? "交接 " :
+            row.periodAssigned ? "時段負責人 " : "負責人 ", leader, "", "muted");
         }
         if (assigned.length) {
-          const names = element("p", "muted", "工作人員 ");
+          const names = element("p", "muted", row.periodAssigned ? "時段指定人員 " : "工作指定人員 ");
           appendPeople(names, assigned);
           responsibility.append(names);
         }
-        if (!leader && !assigned.length && row.team?.leaderId && staffRoster.usesTeamRoster(row.work || row)) {
+        if (!leader && !assigned.length && row.team?.leaderId && canUseRoster) {
           personParagraph(responsibility, "組別負責人 ", row.team.leaderId, "", "muted");
         }
         paragraph(responsibility, row.team?.external, "muted");
         const task = element("div", "execution-task");
-        paragraph(task, [row.time, row.phase, row.place].filter(Boolean).join(" · "), "muted");
+        paragraph(task, [row.time, row.deadline && "完成期限 " + row.deadline, row.phase, row.place].filter(Boolean).join(" · "), "muted");
         const taskDescription = (target, workRow) => {
           const guide = personalLinks.guideByTeam.get(workRow.team?.id);
           if (workRow.work?.id === "group-photo-changeover" && guide) {
@@ -296,6 +298,8 @@
             line.append("　");
           }
           line.append(row.text);
+          if (row.deadline) line.append(element("span","muted execution-context","完成期限 " + row.deadline));
+          if (row.target) editAt(line,"工作內容",row.target,"編輯工作");
           step.append(line);
         }
         for (const camera of item.cameras || []) {
@@ -514,6 +518,7 @@
       return {
         label: time ? time + "　" + label : label,
         referenceImages: period.referenceImages,
+        periodRoster: staffRoster.periodAssignment(period),
         periodIndex,
         items: items.flatMap((item, itemIndex) => {
           const text = staffExecution.text(item);
@@ -556,20 +561,29 @@
       const next = entry.rank === null ? -1 : periods.findIndex((period) => period.rank !== null && period.rank > entry.rank);
       periods.splice(next < 0 ? periods.length : next, 0, entry);
     });
-    periods.forEach(({ label, items, referenceImages, periodIndex }) => {
-      if (!items.length && !referenceImages?.length) return;
+    periods.forEach(({ label, items, referenceImages, periodRoster, periodIndex }) => {
+      if (!items.length && !referenceImages?.length && !staffRoster.assignedPeople(periodRoster).length) return;
       const block = element("div", "work-period");
+      if (periodRoster?.leaderId) personParagraph(block,"時段負責人 ",periodRoster.leaderId,"","muted");
+      const periodMembers = (periodRoster?.memberIds || []).filter((id) => id !== periodRoster.leaderId);
+      if (periodMembers.length) {
+        const caption = element("p","muted","時段指定人員 ");
+        appendPeople(caption,periodMembers);
+        block.append(caption);
+      }
+      if (periodRoster) editAt(block,"時段人員指派",{ area:"team",id:team.id,field:"periodPeople",periodIndex },"編輯時段人員");
       const tasks = list(items.map(({ text }) => text));
       items.forEach((row, index) => {
         const { target } = row;
         const task = tasks.children[index];
         const pending = staffRoster.isPending(row.work);
-        if (row.timing || row.place || pending || staffExecution.people(row).length) {
+        const people = row.periodAssigned ? [] : staffExecution.people(row);
+        if (row.timing || row.deadline || row.place || pending || people.length) {
           const context = element("span", "muted execution-context",
-            [row.timing, row.place, pending && "工作人員待公布"].filter(Boolean).join(" · "));
-          if (staffExecution.people(row).length) {
+            [row.timing, row.deadline && "完成期限 " + row.deadline, row.place, pending && "工作人員待公布"].filter(Boolean).join(" · "));
+          if (people.length) {
             if (context.textContent) context.append(" · ");
-            appendPeople(context, staffExecution.people(row));
+            appendPeople(context, people);
           }
           task.append(context);
         }
@@ -1111,7 +1125,8 @@
           previous = group;
         }
         const duty = element("li", "");
-        paragraph(duty, [task.scopes.map(({ title }) => title).join("、"), task.kind, task.place].filter(Boolean).join(" · "), "muted");
+        paragraph(duty, [task.scopes.map(({ title }) => title).join("、"), task.kind, task.place,
+          task.deadline && "完成期限 " + task.deadline].filter(Boolean).join(" · "), "muted");
         paragraph(duty, task.text);
         duties.append(duty);
       }
