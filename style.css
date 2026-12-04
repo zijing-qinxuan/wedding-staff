@@ -74,6 +74,10 @@ main > section { padding-block: clamp(.9rem, 3vw, 1.7rem); border-top: 1px solid
 .schedule-modes button:disabled { opacity: .55; cursor: default; }
 .execution-group { border-top: 1px solid var(--rule); margin-top: .85rem; }
 .execution-group > h3 { padding-block: .55rem; color: var(--gold); }
+.ceremony-steps { padding-inline-start: 1.45rem; margin-block: .35rem .65rem; }
+.ceremony-steps > li { padding: .55rem 0; border-block-start: 1px solid var(--rule); }
+.ceremony-steps h4 { margin: 0 0 .2rem; }
+.ceremony-steps p { margin: .15rem 0; }
 .execution-rows { list-style: none; padding: 0; }
 .execution-row {
   display: grid;

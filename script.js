@@ -252,9 +252,56 @@
         rows.append(li);
       }
       if (rows.childElementCount) block.append(rows);
+      if (group.program?.length) renderCeremonySteps(block, group.program, group.eventId, true);
       content.append(block);
     }
     if (!content.childElementCount) paragraph(content, "目前沒有可顯示的詳細分工。", "muted");
+  }
+
+  function renderCeremonySteps(parent, program, eventId, detailed = false) {
+    const steps = element("ol", "ceremony-steps");
+    for (const item of program) {
+      const step = element("li");
+      const title = element(detailed ? "h4" : "strong", "", eventLabel(item.title,item.status));
+      if (detailed) editAt(title,item.title,{ area:"event",id:eventId,field:"program",programId:item.id },"編輯節目");
+      step.append(title);
+      paragraph(step,[
+        item.time && ((item.timeStatus ? "預計 " : "") + item.time), item.trigger,
+        item.duration && "預計長度 " + item.duration
+      ].filter(Boolean).join(" · "),"muted");
+      if (item.leaderId) personParagraph(step,"負責人 ",item.leaderId);
+      const ids = (item.memberIds || []).filter((id) => id !== item.leaderId);
+      if (ids.length) {
+        const people = element("p","muted","指定人員 ");
+        appendPeople(people,ids);
+        step.append(people);
+      }
+      paragraph(step,item.detail);
+      if (detailed) {
+        paragraph(step,item.teams?.map(({name}) => name).join("、"),"muted");
+        for (const row of item.work || []) {
+          const line = element("p","","");
+          if (row.team) line.append(element("strong","",row.team.name + "　"));
+          const workers = staffExecution.people(row);
+          if (workers.length) {
+            appendPeople(line,workers);
+            line.append("　");
+          }
+          line.append(row.text);
+          step.append(line);
+        }
+        for (const camera of item.cameras || []) {
+          const label = "直播機位 " + (camera.label || camera.id);
+          if (camera.operatorId) personParagraph(step,label + "　",camera.operatorId);
+          else paragraph(step,[label,camera.operator].filter(Boolean).join("　"));
+        }
+        if (item.cues?.length) {
+          step.append(list(item.cues.map(({moment,video,audio}) => [moment,video,audio].join("｜"))));
+        }
+      }
+      steps.append(step);
+    }
+    parent.append(steps);
   }
 
   document.querySelector(".schedule-modes").addEventListener("click", (event) => {
@@ -633,9 +680,8 @@
     });
     if (data.cameraPositions.length) program.append(element("h4", "", "直播機位"), cameras);
     if (items.length) {
-      program.append(element("h4", "", "婚禮節目順序"), list(items.map((item) =>
-        eventLabel(item.title, item.status) + (item.detail ? "｜" + item.detail : "")
-      ), true));
+      program.append(element("h4", "", "婚禮節目順序"));
+      renderCeremonySteps(program,items,startEventId);
     }
     if (data.avCues.length) {
       const table = element("table", "cue-table");

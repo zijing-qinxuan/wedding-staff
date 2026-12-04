@@ -50,7 +50,7 @@ const staffPersonalGuide = (() => {
       [5, events.get("couple-leave")?.time],
       [6, events.get("reception-arrival")?.time, events.get("reception-start")?.time]
     ].map(([index, ...times]) => [index, times.map(minute).find((value) => value !== null)]);
-    function position(label, { scheduleId, fallback = 7, reception = false, time } = {}) {
+    function position(label, { scheduleId, fallback = 7, reception = false, time, timeStatus, programOrder } = {}) {
       const linked = events.get(scheduleId);
       const clock = minute(time) ?? minute(linked?.time) ?? minute(label);
       const sortClock = clock ?? (linked?.reception ? linked.prior : null);
@@ -59,18 +59,20 @@ const staffPersonalGuide = (() => {
       let stage = (reception || linked?.reception) && clockStage !== 5 ? 6 : clockStage;
       if (stage === 7) stage = phase(label);
       if (stage === 7 && linked && !linked.timeOnly) stage = phase(linked.title || linked.time);
+      if (stage === 7 && linked) stage = phase(linked.time || "");
       if (stage === 7) stage = fallback;
       const ceremonyOrder = stage === 3 ? [
         /(?:新娘|新人).*進場|走出小房間|上台/, /演講/, /婚誓前|婚誓開始前/, /婚誓|交換戒指/, /禱告/, /唱詩/
       ].findIndex((pattern) => pattern.test(label)) : -1;
-      const linkedTime = time || linked?.time || "";
-      const when = linkedTime && label && !label.includes(linkedTime) ? linkedTime + "　" + label : label || linkedTime || phaseNames[stage];
+      const linkedTime = time || (programOrder === undefined ? linked?.time : "") || "";
+      const timeLabel = linkedTime && timeStatus ? "預計 " + linkedTime : linkedTime;
+      const when = linkedTime && label && !label.includes(linkedTime) ? timeLabel + "　" + label : label || timeLabel || phaseNames[stage];
       const date = linked && linked.dayIndex !== weddingDay ? linked.date + "｜" : "";
       const phaseStart = anchors.find(([index]) => stage === index)?.[1];
       return {
         when: date + when,
         order: [linked?.dayIndex ?? weddingDay, stage, sortClock ?? phaseStart ?? Infinity,
-          linked?.reception ? linked.index : clock === null ? 1 : 0, ceremonyOrder]
+          linked?.reception ? linked.index : clock === null ? 1 : 0, programOrder ?? ceremonyOrder]
       };
     }
     return { events, position };
@@ -250,10 +252,13 @@ const staffPersonalGuide = (() => {
         items.forEach((item, itemIndex) => {
           const text = workText(item);
           const assignment = execution?.rowsFor(team, period, item, 0, itemIndex);
-          const timing = { ...options, scheduleId: assignment?.scheduleId || period.scheduleId, fallback,
-            time: item?.time, place: assignment?.place || (!settings.venues ? item?.place || team.place : "") };
+          const slot = execution?.programByWork?.get(item?.id);
+          const timing = { ...options, scheduleId: slot?.eventId || assignment?.scheduleId || period.scheduleId, fallback,
+            programOrder:slot?.index,time:item?.time || slot?.item.time,timeStatus:!item?.time && slot?.item.timeStatus,
+            place: assignment?.place || (!settings.venues ? item?.place || team.place : "") };
           const assigned = roster.assignedPeople(item);
-          const when = item?.phase || (item?.id && assignment?.scheduleId !== period.scheduleId ? "" : label);
+          const when = item?.phase || slot?.item.trigger || slot?.item.title ||
+            (item?.id && assignment?.scheduleId !== period.scheduleId ? "" : label);
           if (!roster.usesTeamRoster(item)) {
             if (assigned.includes(personId)) {
               if (item.role) role(scope, item.role);
@@ -290,21 +295,35 @@ const staffPersonalGuide = (() => {
       const belongs = row.team && [row.team.leaderId, ...(row.team.memberIds || []), ...(row.team.supportIds || [])].includes(personId);
       const scope = row.team ? scopeFor(row.team, row.reception) : { title: row.scope, target: row.reception ? "reception" : "schedule" };
       const event = flow.events.get(row.scheduleId);
-      const label = row.phase || (row.reception && event?.title
+      const slot = execution?.programByWork?.get(row.work.id);
+      const timing = slot ? { ...row,scheduleId:slot.eventId,programOrder:slot.index,
+        time:row.time || slot.item.time,timeStatus:!row.time && slot.item.timeStatus } : row;
+      const label = row.phase || slot?.item.trigger || slot?.item.title || (row.reception && event?.title
         ? (event.status === "tentative" && !/^(預計|暫定)/.test(event.title) ? "預計" : "") + event.title : "");
       if (!assigned.length) {
         if (!roster.usesTeamRoster(row.work)) continue;
         if (row.reception && belongs && row.team.leaderId === personId && !row.team.memberIds.length) {
-          add(scope, "個人分工", row.text, label, row);
+          add(scope, "個人分工", row.text, label, timing);
         } else if (row.reception && belongs && row.team) {
-          add(scope, "組別共同工作", row.text, label, row);
-        } else periodTasks(scope, [row.text], label, { member: belongs, timing: row });
+          add(scope, "組別共同工作", row.text, label, timing);
+        } else periodTasks(scope, [row.text], label, { member: belongs, timing });
         continue;
       }
       if (!assigned.includes(personId)) continue;
       if (row.work.role) role(scope, row.work.role);
       else if (!belongs) role(scope, row.leaderId === personId ? "工作負責人" : "工作人員");
-      add(scope, "個人分工", row.text, label, row);
+      add(scope, "個人分工", row.text, label, timing);
+    }
+    const ceremonyStartId = data.ceremony?.startEventId || "ceremony-start";
+    if (!settings.program && !settings.schedule && flow.events.has(ceremonyStartId)) {
+      const scope = { title:"婚禮節目",target:"event-" + ceremonyStartId };
+      (data.ceremony?.items || []).filter((item) => !item.hidden).forEach((item,index) => {
+        if (!roster.assignedPeople(item).includes(personId)) return;
+        role(scope,item.title);
+        add(scope,"個人分工",item.detail || item.title,item.trigger || item.title,{
+          scheduleId:ceremonyStartId,programOrder:index,time:item.time,timeStatus:item.timeStatus
+        });
+      });
     }
     if (reception && names.heading(reception.advanceTeam || "")?.ids.includes(personId)) {
       const scope = { title: "婚宴先遣", target: "reception" };

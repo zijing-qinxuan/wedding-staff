@@ -40,6 +40,12 @@ function adminRequest(action, input) {
       if (!last || payload.revision !== last.revision) throw staffConflict_();
       return mergeReception_(payload.data, payload.choices || {});
     }
+    case 'mergeCeremony': {
+      const rows = staffRows_(sheet());
+      const last = rows[rows.length - 1];
+      if (!last || payload.revision !== last.revision) throw staffConflict_();
+      return mergeCeremony_(payload.data);
+    }
     case 'review': {
       const target = sheet();
       const rows = staffRows_(target);

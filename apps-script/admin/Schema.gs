@@ -108,7 +108,17 @@ function staffSchema_() {
     ceremony: obj('婚禮節目', {
       start: text('開始時間'), targetEnd: text('目標結束時間'),
       startEventId: eventRef('開始時間連結'), endEventId: eventRef('預計結束時間連結'),
-      items: list('節目順序', obj('節目', { title: text('名稱'), detail: text('說明', true), status, hidden: hide }))
+      updateId: { ...privateText('證婚更新紀錄'), managed: true },
+      items: list('節目順序', obj('節目', {
+        id: { ...id('節目 ID'), optional: true }, title: text('名稱'), detail: text('工作內容', true), status,
+        time: text('開始時間（選填）', true), timeStatus: bool('時間為預計'),
+        trigger: text('開始條件（選填）', true), duration: text('預計長度（選填）', true),
+        leaderId: person('負責人', true), memberIds: list('指定人員', person('人員'), true),
+        teamIds: list('相關組別', ref('team','組別'), true),
+        workIds: list('引用既有工作', ref('assignment','工作'), true),
+        cueIds: list('引用影音提示', ref('cue','影音提示'), true),
+        cameraIds: list('直播機位', ref('camera','直播機位'), true), hidden: hide
+      }))
     }),
     cameraPositions: list('直播機位', obj('直播機位', {
       id: id('機位 ID'), label: { ...text('公開機位代號，例如 A 或備用', true), maxLength: 8 },
@@ -116,6 +126,7 @@ function staffSchema_() {
       status: { ...status, optional: true }, device: text('設備'), place: text('位置'), work: text('分工'), hidden: hide
     })),
     avCues: list('影音執行提示', obj('影音提示', {
+      id: { ...id('提示 ID'), optional: true },
       moment: text('婚禮環節'), video: text('畫面'), audio: text('聲音及操作'), hidden: hide
     })),
     avChecklist: tasks('影音測試注意事項'),
@@ -210,7 +221,7 @@ function validateStaff_(data) {
     if (field.type === 'status' && !statuses.includes(value)) errors.push(path + '：狀態無效');
     if (field.type === 'id' && !idPattern.test(value)) errors.push(path + '：ID 格式有誤');
     if (field.type === 'rowKey' && !/^[a-zA-Z0-9:-]{1,210}$/.test(value)) errors.push(path + '：工作列格式有誤');
-    if (['person', 'team', 'event', 'work'].includes(field.type)) refs.push([field.type, value, path]);
+    if (['person', 'team', 'event', 'work', 'assignment', 'cue', 'camera'].includes(field.type)) refs.push([field.type, value, path]);
     if (field.type === 'text' && !field.private) {
       for (const token of value.matchAll(tokenPattern)) refs.push(['person', token[1], path]);
     }
@@ -231,8 +242,12 @@ function validateStaff_(data) {
   const eventWork = events.flatMap(({ work }) => work || []);
   const ids = {
     person: index(data.people, '人員'), team: index(teams, '組別'),
-    event: index(events, '流程'), work: index(teamWork, '組別工作')
+    event: index(events, '流程'), work: index(teamWork, '組別工作'),
+    assignment: index([...teamWork, ...eventWork.filter((item) => !item.workId)], '可指派工作'),
+    cue: index(data.avCues.filter(({ id }) => id), '影音提示'),
+    camera: index(data.cameraPositions, '機位')
   };
+  index(data.ceremony.items.filter(({ id }) => id), '證婚節目');
   index([...teamWork, ...eventWork], '工作');
   const linkedWork = new Set();
   eventWork.forEach((item) => {
@@ -246,7 +261,6 @@ function validateStaff_(data) {
   });
   index(data.schedule, '日期');
   index(data.venues, '場地');
-  index(data.cameraPositions, '機位');
   teams.forEach((team) => {
     ['memberIds', 'supportIds', 'candidateIds'].forEach((key) => {
       const members = team[key] || [];
@@ -280,6 +294,8 @@ function publicStaff_(data) {
     .filter((event) => !event.hidden && !(event.reception ? data.sections?.reception : data.sections?.schedule))
     .flatMap(({ work }) => (work || []).filter((item) => !item.hidden && (!item.teamId || visibleTeamIds.has(item.teamId)))
       .map(({ id }) => id))));
+  const visibleCueIds = new Set(data.avCues.filter((item) => item.id && !item.hidden).map(({ id }) => id));
+  const visibleCameraIds = new Set(data.cameraPositions.filter((item) => !item.hidden).map(({id}) => id));
   const linkedWorkIds = new Set(data.schedule.flatMap(({ events }) => events.flatMap(({ work }) =>
     (work || []).map(({ workId }) => workId).filter(Boolean))));
   function project(value, field) {
@@ -307,6 +323,10 @@ function publicStaff_(data) {
             (!item.workId || visibleWorkIds.has(item.workId)) && (!item.teamId || visibleTeamIds.has(item.teamId)));
         }
         if (key === 'events' && data.sections?.reception) input = input.filter((event) => !event.reception);
+        if (key === 'teamIds' && input) input = input.filter((id) => visibleTeamIds.has(id));
+        if (key === 'workIds' && input) input = input.filter((id) => visibleWorkIds.has(id) || visibleEventWorkIds.has(id));
+        if (key === 'cueIds' && input) input = input.filter((id) => visibleCueIds.has(id));
+        if (key === 'cameraIds' && input) input = input.filter((id) => visibleCameraIds.has(id));
         const item = project(input, spec);
         if (item !== undefined) pairs.push([key, item]);
       });

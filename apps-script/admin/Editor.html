@@ -254,7 +254,7 @@ function renderPreview() {
   if (!visibleDraft) return;
   if (!session) {
     const url = new URL(model.siteUrl);
-    url.searchParams.set('staff-editor', '5');
+    url.searchParams.set('staff-editor', '6');
     const nonce = crypto.randomUUID();
     url.hash = 'staff-preview=' + nonce;
     const frame = node('iframe');
@@ -366,6 +366,12 @@ function optionsFor(type, data) {
   if (type === 'event') return data.schedule.flatMap(({ events }) => events.map(({ id, time, title }) => [id, time + ' ' + namesIn(title, data)]));
   if (type === 'work') return teamWorkEntries(data).filter(({value}) => value?.id)
     .map(({team,value}) => [value.id,namesIn(team.name + ' · ' + (value.role || value.text),data)]);
+  if (type === 'assignment') return [...optionsFor('work',data),...scheduleEvents(data).flatMap((event) =>
+    (event.work || []).filter((item) => !item.workId).map(({id,text,role}) =>
+      [id,namesIn(event.title + ' · ' + (role || text),data)]))];
+  if (type === 'cue') return data.avCues.filter(({id}) => id).map(({id,moment}) => [id,namesIn(moment,data)]);
+  if (type === 'camera') return data.cameraPositions.map(({id,label,operatorId,operator}) =>
+    [id,['機位 ' + (label || id),data.people.find((person) => person.id === operatorId)?.name || operator].filter(Boolean).join(' · ')]);
   return Object.entries(states);
 }
 function fresh(spec) {
@@ -430,7 +436,7 @@ function renderField(parent, spec, owner, key, path, data, preferred) {
   } else {
     label.className = 'field';
     label.append(caption);
-    if (['person','team','event','work','status'].includes(spec.type)) {
+    if (['person','team','event','work','assignment','cue','camera','status'].includes(spec.type)) {
       control = node('select');
       if (spec.optional || !owner[key]) control.append(new Option(spec.optional ? '未指定' : '請選擇', ''));
       optionsFor(spec.type, data).forEach(([value, text]) => control.append(new Option(text, value)));
@@ -447,7 +453,7 @@ function renderField(parent, spec, owner, key, path, data, preferred) {
   }
   control.addEventListener('input', () => {
     if (spec.type === 'bool') owner[key] = key === 'hidden' ? !control.checked : control.checked;
-    else if (!control.value && spec.optional && ['person','team','event','work','status'].includes(spec.type)) delete owner[key];
+    else if (!control.value && spec.optional && ['person','team','event','work','assignment','cue','camera','status'].includes(spec.type)) delete owner[key];
     else owner[key] = control.value;
   });
   parent.append(label);
@@ -1041,6 +1047,111 @@ function renderSpecialSource(parent, data, target, deleteSource) {
   },'danger quiet'));
 }
 
+function renderProgramReferences(parent, data, item, key, spec) {
+  const group = node('div');
+  const title = node('h4',spec.label);
+  const select = node('select');
+  select.setAttribute('aria-label',spec.label);
+  const entries = node('div');
+  let legacy = [];
+  const add = button('加入',() => {
+    if (!select.value) return;
+    let id = select.value;
+    if (id.startsWith('legacy:')) {
+      const source = legacy[Number(id.split(':')[1])];
+      const value = typeof source.value === 'string' ? { text:source.value } : source.value;
+      id = 'item-' + crypto.randomUUID();
+      source.period.items[source.index] = { ...value,id };
+    }
+    (item[key] ||= []).push(id);
+    draw();
+  });
+  const picker = node('div');
+  picker.className = 'row';
+  picker.append(select,add);
+  function draw() {
+    const selected = item[key] || [];
+    const options = optionsFor(spec.item.type,data);
+    if (key === 'workIds') {
+      legacy = teamWorkEntries(data).filter(({value}) => !value?.id);
+      options.push(...legacy.map(({team,value},index) => [
+        'legacy:' + index,namesIn(team.name + ' · ' + (typeof value === 'string' ? value : value.role || value.text),data)
+      ]));
+    }
+    const titles = new Map(options);
+    select.replaceChildren(new Option('請選擇',''), ...options.filter(([id]) => !selected.includes(id))
+      .map(([id,label]) => new Option(label,id)));
+    add.disabled = true;
+    entries.replaceChildren();
+    for (const id of selected) {
+      const reference = node('details');
+      reference.append(node('summary',titles.get(id) || '既有項目'));
+      if (key === 'workIds') {
+        const original = workSource(data,{sourceId:id})?.value ||
+          scheduleEvents(data).flatMap(({work}) => work || []).find((work) => work.id === id);
+        if (original) {
+          reference.append(textEditor('原始工作說明',namesIn(original.text,data),(value) => { original.text = value; },true).field);
+          const specs = model.schema.fields.schedule.item.fields.events.item.fields.work.item.fields;
+          executionFields(reference,original,specs,data);
+        }
+      }
+      reference.append(button('解除引用',() => {
+        item[key] = selected.filter((selectedId) => selectedId !== id);
+        draw();
+      },'quiet'));
+      entries.append(reference);
+    }
+  }
+  select.onchange = () => { add.disabled = !select.value; };
+  group.append(title,entries,picker);
+  parent.append(group);
+  draw();
+}
+
+function renderCeremonyEditor(parent, data, target) {
+  const spec = model.schema.fields.ceremony.fields.items.item;
+  const section = node('details');
+  section.className = 'editor-section';
+  section.open = ['program','work'].includes(target.field);
+  const entries = node('div');
+  entries.className = 'entries';
+  const items = data.ceremony.items;
+  function draw(openIndex, focus = false) {
+    entries.replaceChildren();
+    items.forEach((item,index) => {
+      const row = node('details');
+      row.open = index === openIndex;
+      const heading = node('summary',namesIn(item.title,data) || '新節目');
+      row.append(heading);
+      row.append(textEditor('節目名稱',namesIn(item.title,data),(value) => {
+          item.title = value;
+          heading.textContent = value || '新節目';
+        }).field);
+      for (const field of ['time','timeStatus','trigger','duration','leaderId','memberIds','detail','hidden','status']) {
+        renderField(row,spec.fields[field],item,field,[field],data);
+      }
+      const references = node('details');
+      references.append(node('summary','相關組別、既有工作及影音提示'));
+      for (const key of ['teamIds','workIds','cueIds','cameraIds']) renderProgramReferences(references,data,item,key,spec.fields[key]);
+      row.append(references);
+      entryTools(row,items,index,namesIn(item.title,data) || '新節目',draw);
+      entries.append(row);
+    });
+    const control = entries.querySelector('details[open] input');
+    if (focus && control) requestAnimationFrame(() => {
+      if (control.isConnected) control.focus();
+    });
+  }
+  section.append(node('summary','婚禮節目'),node('p','由上到下依序進行。未確認的時間可留空，或填寫開始條件。引用既有工作可以沿用原分工。'),
+    entries,button('新增子節目',() => {
+      items.push({ ...fresh(spec),id:fresh(spec.fields.id) });
+      draw(items.length - 1,true);
+    }));
+  parent.append(section);
+  draw(target.programId ? items.findIndex(({id}) => id === target.programId) : undefined,Boolean(target.programId));
+  if (target.programId) transaction.focus = entries.querySelector('details[open] input');
+}
+
 function renderEventWork(parent, event, data, target) {
   const specs = model.schema.fields.schedule.item.fields.events.item.fields.work.item.fields;
   const section = node('details');
@@ -1413,6 +1524,16 @@ function removeDeletedWorkLinks(data, previous) {
   if (removed.size) for (const event of scheduleEvents(data)) {
     if (event.work) event.work = event.work.filter(({workId}) => !removed.has(workId));
   }
+  const assignments = new Set(optionsFor('assignment',data).map(([id]) => id));
+  const cues = new Set(data.avCues.map(({id}) => id));
+  const cameras = new Set(data.cameraPositions.map(({id}) => id));
+  const teams = new Set(teamCollections(data).flat().map(({id}) => id));
+  for (const item of data.ceremony.items) {
+    if (item.workIds) item.workIds = item.workIds.filter((id) => assignments.has(id));
+    if (item.cueIds) item.cueIds = item.cueIds.filter((id) => cues.has(id));
+    if (item.cameraIds) item.cameraIds = item.cameraIds.filter((id) => cameras.has(id));
+    if (item.teamIds) item.teamIds = item.teamIds.filter((id) => teams.has(id));
+  }
 }
 
 function renderTeamWork(parent, team, data, preferred) {
@@ -1716,6 +1837,7 @@ function editRecord(area, id, field, target = {}, create = false) {
     if (area === 'team') renderTeamForm(parent,record,data,preferred);
     else Object.entries(spec.fields).filter(([key]) => key !== 'work' && !extras.includes(key))
       .forEach(([key, definition]) => renderField(parent, definition, record, key, [key], data, preferred));
+    if (area === 'event' && record.id === (data.ceremony.startEventId || 'ceremony-start')) renderCeremonyEditor(parent,data,target);
     if (area === 'event' && spec.fields.work) renderEventWork(parent,record,data,target);
     if (extras.length) {
       const options = node('details');
@@ -1819,6 +1941,7 @@ function showRecords(kind, records, title, options = {}) {
 }
 function showScheduleList() {
   const body = panel('總流程項目');
+  body.append(button('套用完整證婚節目',showCeremonyUpdate));
   if (!draft.schedule.length) body.append(button('新增婚禮日期', () => editArea('schedule')));
   draft.schedule.forEach((day) => {
     const group = node('details');
@@ -1829,6 +1952,32 @@ function showScheduleList() {
     group.open = !day.hidden;
     body.append(group);
   });
+}
+
+function showCeremonyUpdate() {
+  return perform(async () => {
+    const result = await rpc('mergeCeremony',{ revision:model.revision,data:draft });
+    const body = panel('套用完整證婚節目');
+    if (!result.applied) {
+      body.append(node('p','這份證婚更新已套用。可從婚禮正式開始的詳細分工繼續修改。'));
+      return;
+    }
+    body.append(node('p','套用後可預覽 14:30 下的節目、Zoom 準備及節目後分工。請核對後儲存草稿，再決定何時發布。'));
+    if (result.notes.length) body.append(node('ul'));
+    for (const note of result.notes) body.lastElementChild.append(node('li',note));
+    get('panel-actions').replaceChildren(button('取消',closePanel),button('套用至草稿預覽',async () => {
+      await perform(async () => {
+        const projected = await rpc('preview',{ data:result.draft });
+        draft = result.draft;
+        visibleDraft = projected;
+        dirty = true;
+        dismissPanel();
+        renderPreview();
+        message('已套用至草稿預覽。核對後可儲存草稿。');
+      },'無法套用證婚節目');
+    },'primary'));
+    get('panel-actions').hidden = false;
+  },'無法準備證婚更新');
 }
 function showLibrary() {
   if (busy || checking) return;
@@ -2038,7 +2187,7 @@ get('save').onclick = () => perform(async () => {
 function describeChange(value, spec, data) {
   if (value === undefined || value === null || value === '') return '—';
   if (spec.type === 'bool') return value ? '是' : '否';
-  if (['person','team','event','work','status'].includes(spec.type)) {
+  if (['person','team','event','work','assignment','cue','camera','status'].includes(spec.type)) {
     return optionsFor(spec.type,data).find(([id]) => id === value)?.[1] || '未指定';
   }
   if (spec.type === 'workItem') return namesIn(typeof value === 'string' ? value : value.text,data);

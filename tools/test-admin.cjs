@@ -12,6 +12,7 @@ const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8")
 const schema = read("apps-script/admin/Schema.gs");
 const admin = read("apps-script/admin/Code.gs");
 const receptionUpdate = read("apps-script/admin/ReceptionUpdate.gs");
+const ceremonyUpdate = read("apps-script/admin/CeremonyUpdate.gs");
 const reader = read("apps-script/public/Code.gs");
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const owner = "allowed@example.test";
@@ -264,7 +265,7 @@ function simulate() {
     }) },
     SpreadsheetApp: { openById: (id) => { assert.equal(id, properties.STAFF_SHEET_ID); return book; }, flush() {} }
   };
-  const rpc = vm.runInNewContext([schema, admin, receptionUpdate, "adminRequest"].join("\n"), context);
+  const rpc = vm.runInNewContext([schema, admin, receptionUpdate, ceremonyUpdate, "adminRequest"].join("\n"), context);
   const doGet = vm.runInNewContext(reader + "\ndoGet", {
     PropertiesService,
     Sheets: { Spreadsheets: { Values: { get(id, range) {
@@ -860,4 +861,64 @@ test("role lifecycle preserves empty and explicit pending assignments through sa
   assert.doesNotMatch(JSON.stringify(server.rpc("load").draft),/added-personal-role|test-role-reference/);
   assert.doesNotMatch(JSON.stringify(server.json().data),/測試新角色/);
   assert.match(JSON.stringify(server.json().data),/未確認角色/);
+});
+
+test("ceremony merge reuses existing duties and cues, preserves the draft, and publishes the same ordered program", () => {
+  const draft = clone(require("../data.js"));
+  const server = simulate();
+  const initialized = server.rpc("initialize",{ revision:0,data:draft });
+  const official = server.rpc("publish",{ revision:initialized.revision });
+  const prior = server.json().data;
+  const current = clone(official.draft);
+  current.ceremony.items[0].detail = "主席請保留現場已排定的提醒。";
+  current.ceremony.items.find(({title}) => title === "整理婚紗").hidden = true;
+  current.ceremony.items.find(({title}) => title === "整理婚紗").detail = "此段造型備註只留在草稿";
+  current.privateNotes = "只留在最新版草稿";
+  const result = server.rpc("mergeCeremony",{ revision:official.revision,data:current });
+  assert(result.applied);
+  assert.deepEqual(result.draft.reception,current.reception);
+  assert.equal(result.draft.privateNotes,current.privateNotes);
+  assert.deepEqual(server.json().data,prior);
+  assert.equal(server.rpc("load").revision,official.revision);
+  assert.equal(server.rpc("mergeCeremony",{ revision:official.revision,data:result.draft }).applied,false);
+  assert.throws(() => server.rpc("mergeCeremony",{ revision:official.revision-1,data:current }),/版本衝突/);
+
+  const events = result.draft.schedule.flatMap((day) => day.events);
+  assert.deepEqual(events.find(({id}) => id === "guest-entry"),current.schedule.flatMap(({events}) => events).find(({id}) => id === "guest-entry"));
+  assert.equal(events.find(({id}) => id === "couple-leave").time,"16:20");
+  assert.equal(events.find(({id}) => id === "ceremony-zoom-ready").time,"婚禮開始前");
+  assert(result.draft.ceremony.items.every(({time}) => time === undefined));
+  const preview = server.rpc("preview",{ data:result.draft });
+  assert.doesNotMatch(JSON.stringify(preview),/只留在最新版草稿|此段造型備註只留在草稿|ceremony-2026-12-26-program/);
+  const plan = staffExecution.collect(preview,staffPersonalGuide);
+  const stages = plan.groups.filter(({eventId}) => ["zoom-open","ceremony-zoom-ready","ceremony-start","after-ceremony"].includes(eventId));
+  assert.deepEqual(stages.map(({eventId}) => eventId),["zoom-open","ceremony-zoom-ready","ceremony-start","after-ceremony"]);
+  const [,,service,photos] = stages;
+  assert.deepEqual(service.program.map(({title}) => title),[
+    "主席開場","新娘進場","婚禮演講","婚誓","交換戒指","禱告","介紹新人","唱詩歌第 132 首","新郎致謝"
+  ]);
+  assert.equal(service.program[0].leaderId,service.program[6].leaderId);
+  assert.match(service.program[0].detail,/主席請保留現場已排定的提醒/);
+  assert.equal(service.program[3].cameras[0].operatorId,"lin-pei-xian");
+  assert.deepEqual(service.program[1].cues.map(({id}) => id),["ceremony-cue-room","ceremony-cue-hallway","ceremony-cue-enter","ceremony-cue-seated"]);
+  assert(photos.rows.some(({text,leaderId}) => leaderId === "lin-pei-xian" && /可與大合照並行/.test(text)));
+  assert(!plan.groups.flatMap(({rows}) => rows).some(({work}) => work?.id === "vow-chair-removal"));
+  const guide = staffPersonalGuide.build(preview,"hui-lin-bridal",{ execution:plan }).tasks;
+  const duties = guide.map(({text}) => text).join("\n");
+  assert.match(duties,/整理婚紗/);
+  assert.match(duties,/準備及提供婚誓用無線麥克風/);
+  assert.match(duties,/將戒指交給新人/);
+  assert.match(duties,/詩歌手語傳譯/);
+  assert.doesNotMatch(duties,/主持大合照|撤除前三排/);
+  assert.equal(guide.find(({text}) => /準備及提供婚誓/.test(text)).when,"婚誓");
+  const song = result.draft.ceremony.items.find(({id}) => id === "ceremony-song");
+  song.hidden = true;
+  const adjusted = server.rpc("save",{ revision:official.revision,data:result.draft });
+  assert.equal(server.rpc("load").draft.ceremony.items.find(({id}) => id === song.id).hidden,true);
+  const review = server.rpc("preview",{ data:adjusted.draft });
+  assert(!review.ceremony.items.some(({id}) => id === song.id));
+  assert.match(JSON.stringify(review.teams),/sign-song-132/);
+  server.rpc("publish",{ revision:adjusted.revision });
+  assert.deepEqual(server.json().data,review);
+  assert(server.rpc("load").history.some(({version}) => version === official.published.version));
 });

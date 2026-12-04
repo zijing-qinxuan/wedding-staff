@@ -175,7 +175,37 @@ const staffExecution = (() => {
       return { ...group, rows: layout.onlyTitle ? [] : group.rows.filter(({ key }) =>
         !layout.omitted?.includes(key) && !layout.detached?.includes(key)) };
     }).filter((group) => group.eventId || group.rows.length);
-    return { rowsFor, standalone, timeline: flow, groups: visibleGroups, catalog };
+    const startId = data.ceremony?.startEventId || "ceremony-start";
+    const startEvent = flow.events.get(startId);
+    const items = (data.ceremony?.items || []).filter((item) => !item.hidden);
+    const programByWork = new Map();
+    let program = [];
+    if (!settings.schedule && !settings.program && startEvent && !startEvent.timeOnly && items.some(({id}) => id)) {
+      const tasks = new Map([...byWork].map(([id,{team,period,item,periodIndex,itemIndex}]) =>
+        [id,rowsFor(team,period,item,periodIndex,itemIndex)]));
+      for (const row of standalone) tasks.set(row.work.id,row);
+      const cues = new Map((data.avCues || []).filter((cue) => cue.id && !cue.hidden).map((cue) => [cue.id,cue]));
+      const cameras = new Map((data.cameraPositions || []).filter((item) => !item.hidden).map((item) => [item.id,item]));
+      program = items.map((item,index) => {
+        const work = (item.workIds || []).map((id) => tasks.get(id)).filter(Boolean);
+        for (const { work:{id},reception } of work) {
+          if (!reception && !programByWork.has(id)) programByWork.set(id,{ item,index,eventId:startId });
+        }
+        return { ...item, work, teams:(item.teamIds || []).map((id) => byTeam.get(id)).filter(Boolean),
+          cues:(item.cueIds || []).map((id) => cues.get(id)).filter(Boolean),
+          cameras:(item.cameraIds || []).map((id) => cameras.get(id)).filter(Boolean) };
+      });
+      const parent = visibleGroups.find(({eventId}) => eventId === startId);
+      if (parent && !startEvent.detailLayout?.onlyTitle) {
+        parent.program = program;
+        for (const group of visibleGroups) {
+          if (!group.reception) group.rows = group.rows.filter(({work}) => !programByWork.has(work?.id));
+        }
+      }
+    }
+    const rendered = visibleGroups.filter((group) => group.rows.length || group.program?.length ||
+      (group.eventId && (!flow.events.get(group.eventId)?.overviewHidden || flow.events.get(group.eventId)?.detailLayout?.onlyTitle)) || group.reception);
+    return { rowsFor, standalone, timeline: flow, groups: rendered, catalog, program, programByWork, startId };
   }
 
   return { collect, compare, people: roster.assignedPeople, text };
