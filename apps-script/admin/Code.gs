@@ -31,6 +31,15 @@ function adminRequest(action, input) {
     case 'preview':
       validateStaff_(payload.data);
       return publicStaff_(linkStaffNames_(payload.data));
+    case 'receptionWarnings':
+      validateStaff_(payload.data);
+      return receptionWarnings_(payload.data);
+    case 'mergeReception': {
+      const rows = staffRows_(sheet());
+      const last = rows[rows.length - 1];
+      if (!last || payload.revision !== last.revision) throw staffConflict_();
+      return mergeReception_(payload.data, payload.choices || {});
+    }
     case 'review': {
       const target = sheet();
       const rows = staffRows_(target);

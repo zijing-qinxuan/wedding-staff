@@ -17,7 +17,7 @@ python3 -m http.server 4173
 你需要一份新建的工作人員專用 Google 試算表、可編輯該試算表的管理 Google 帳號、兩個新建的獨立 Apps Script 專案，以及現有工作人員網站的 HTTPS 網址。專用試算表維持「限制存取」，只分享給管理者及公開版 Apps Script 的部署帳號。請保留 RSVP 原本的帳號、試算表及程式設定。工作人員系統只應填入這次新建的試算表 ID。
 
 1. 建立專用試算表。從網址的 `/d/` 與下一個 `/` 之間取得試算表 ID。將「編輯者」權限授予指定管理人員。若公開版由另一個 Google 帳號部署，只需讓該帳號擁有試算表的瀏覽者權限。
-2. 建立管理版 Apps Script 專案。將 `apps-script/admin/Code.gs`、`Schema.gs`、`Editor.html` 複製至專案中的同名檔案。到專案設定開啟 manifest 顯示，貼上同目錄的 `appsscript.json`。
+2. 建立管理版 Apps Script 專案。將 `apps-script/admin/Code.gs`、`Schema.gs`、`ReceptionUpdate.gs`、`Editor.html` 複製至專案中的同名檔案。到專案設定開啟 manifest 顯示，貼上同目錄的 `appsscript.json`。
 3. 在管理版的「專案設定 › 指令碼屬性」新增三個值。
    - `STAFF_SHEET_ID` 填專用試算表 ID。
    - `STAFF_ADMIN_EMAILS` 填可管理的 Google 帳號完整電子郵件，多筆用逗號分隔。
@@ -50,7 +50,16 @@ node tools/export-seed.cjs > /tmp/wedding-staff-seed.json
 
 ## 更新既有視覺化管理端
 
-先用既有 GitHub Pages 流程上線 `index.html`、`public-data.js`、`script.js`、`staff-roster.js`、`style.css`。接著在現有管理端 Apps Script 專案替換 `Editor.html` 並儲存。開啟「部署 → 管理部署作業」，選取目前使用的部署，按鉛筆、選擇新版本並部署。這次改版使用視覺化管理端現有的 `Code.gs` 和 `Schema.gs`，管理網址與試算表版本紀錄沿用原設定。
+先用既有 GitHub Pages 流程上線前端。接著在現有管理端 Apps Script 專案替換 `Editor.html`、`Code.gs`、`Schema.gs`，新增指令碼並命名為 `ReceptionUpdate`。編輯器會自動加上 `.gs`。貼上儲存庫的 `ReceptionUpdate.gs` 並儲存。開啟「部署 → 管理部署作業」，編輯目前的部署並選擇新版本。管理網址與試算表版本紀錄沿用原設定。
+
+### 套用婚宴安排
+
+1. 在管理頁選「婚宴安排 → 新增／隱藏 → 套用 12 月 26 日婚宴安排」。
+2. 確認有不同姓名寫法或尚未收錄的人員。例如，確認目前的「新郎」就是子靖時，選取既有人員。新人及兼任人員會沿用該筆人員的既有關聯。
+3. 選「套用至草稿預覽」，核對婚宴總流程、詳細分工及各組名單，再按「儲存草稿」。
+4. 需要調整時，到「新增／隱藏」選擇「婚宴總流程與詳細分工」或「婚宴工作組別」。確認後使用既有「發布」流程，查看版本及公開驗證結果。
+
+婚宴安排會與目前的草稿合併，現有草稿內的其他編輯會一併保留。若儲存時其他管理者已更新版本，先核對最新版再套用。已套用的草稿可直接編輯，以免再次套用時還原後續調整。
 
 ## 資料架構與驗證
 

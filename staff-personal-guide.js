@@ -32,8 +32,13 @@ const staffPersonalGuide = (() => {
   }
 
   function timeline(days) {
-    const events = new Map(days.flatMap((day, dayIndex) => (day.events || [])
-      .filter((event) => !event.hidden).map((event) => [event.id, { ...event, dayIndex, date: day.date }])));
+    const events = new Map(days.flatMap((day, dayIndex) => {
+      let prior = null;
+      return (day.events || []).filter((event) => !event.hidden).map((event, index) => {
+        if (event.reception) prior = minute(event.time) ?? prior;
+        return [event.id, { ...event, dayIndex, date: day.date, index, prior }];
+      });
+    }));
     const weddingDay = events.get("ceremony-start")?.dayIndex ?? 0;
     const anchors = [
       [0, events.get("staff-arrival")?.time],
@@ -46,9 +51,10 @@ const staffPersonalGuide = (() => {
     function position(label, { scheduleId, fallback = 7, reception = false, time } = {}) {
       const linked = events.get(scheduleId);
       const clock = minute(time) ?? minute(linked?.time) ?? minute(label);
-      const clockStage = clock === null ? 7
-        : anchors.reduce((index, [next, start]) => start !== undefined && clock >= start ? next : index, 0);
-      let stage = reception ? 6 : clockStage;
+      const sortClock = clock ?? (linked?.reception ? linked.prior : null);
+      const clockStage = sortClock === null ? 7
+        : anchors.reduce((index, [next, start]) => start !== undefined && sortClock >= start ? next : index, 0);
+      let stage = (reception || linked?.reception) && clockStage !== 5 ? 6 : clockStage;
       if (stage === 7) stage = phase(label);
       if (stage === 7 && linked && !linked.timeOnly) stage = phase(linked.title || linked.time);
       if (stage === 7) stage = fallback;
@@ -61,7 +67,8 @@ const staffPersonalGuide = (() => {
       const phaseStart = anchors.find(([index]) => stage === index)?.[1];
       return {
         when: date + when,
-        order: [linked?.dayIndex ?? weddingDay, stage, clock ?? phaseStart ?? Infinity, clock === null ? 1 : 0, ceremonyOrder]
+        order: [linked?.dayIndex ?? weddingDay, stage, sortClock ?? phaseStart ?? Infinity,
+          linked?.reception ? linked.index : clock === null ? 1 : 0, ceremonyOrder]
       };
     }
     return { events, position };
@@ -278,14 +285,21 @@ const staffPersonalGuide = (() => {
     for (const row of execution?.standalone || []) {
       const assigned = [row.leaderId, ...(row.memberIds || [])].filter(Boolean);
       const belongs = row.team && [row.team.leaderId, ...(row.team.memberIds || []), ...(row.team.supportIds || [])].includes(personId);
-      const scope = row.team ? scopeFor(row.team) : { title: row.scope, target: "schedule" };
+      const scope = row.team ? scopeFor(row.team, row.reception) : { title: row.scope, target: row.reception ? "reception" : "schedule" };
+      const event = flow.events.get(row.scheduleId);
+      const label = row.phase || (row.reception && event?.title
+        ? (event.status === "tentative" && !/^(預計|暫定)/.test(event.title) ? "預計" : "") + event.title : "");
       if (!assigned.length) {
-        periodTasks(scope, [row.text], row.phase || "", { member: belongs, timing: row });
+        if (row.reception && belongs && row.team.leaderId === personId && !row.team.memberIds.length) {
+          add(scope, "個人分工", row.text, label, row);
+        } else if (row.reception && belongs && row.team) {
+          add(scope, "組別共同工作", row.text, label, row);
+        } else periodTasks(scope, [row.text], label, { member: belongs, timing: row });
         continue;
       }
       if (!assigned.includes(personId)) continue;
       if (!belongs) role(scope, row.leaderId === personId ? "工作負責人" : "工作人員");
-      add(scope, "個人分工", row.text, row.phase, row);
+      add(scope, "個人分工", row.text, label, row);
     }
     if (reception && names.heading(reception.advanceTeam || "")?.ids.includes(personId)) {
       const scope = { title: "婚宴先遣", target: "reception" };

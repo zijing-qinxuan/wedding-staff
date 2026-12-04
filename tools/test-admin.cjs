@@ -11,6 +11,7 @@ const staffExecution = require("../staff-execution.js");
 const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
 const schema = read("apps-script/admin/Schema.gs");
 const admin = read("apps-script/admin/Code.gs");
+const receptionUpdate = read("apps-script/admin/ReceptionUpdate.gs");
 const reader = read("apps-script/public/Code.gs");
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const owner = "allowed@example.test";
@@ -211,7 +212,7 @@ function simulate() {
     }) },
     SpreadsheetApp: { openById: (id) => { assert.equal(id, properties.STAFF_SHEET_ID); return book; }, flush() {} }
   };
-  const rpc = vm.runInNewContext(schema + "\n" + admin + "\nadminRequest", context);
+  const rpc = vm.runInNewContext([schema, admin, receptionUpdate, "adminRequest"].join("\n"), context);
   const doGet = vm.runInNewContext(reader + "\ndoGet", {
     PropertiesService,
     Sheets: { Spreadsheets: { Values: { get(id, range) {
@@ -627,4 +628,116 @@ test("publish, draft edits, conflict, backup export, and restore are distinct", 
   const invalid = server.read({ callback: "bad.callback" });
   assert.equal(invalid.type, "json");
   assert.equal(JSON.parse(invalid.text).ok, false);
+});
+
+test("reception update merges the latest draft once, preserves references, and uses normal publication", () => {
+  const server = simulate();
+  const start = server.rpc("initialize", { revision:0, data:newDraft() });
+  const before = server.rpc("publish", { revision:start.revision });
+  const draft = before.draft;
+  draft.privateNotes = "private-reception-sentinel";
+  draft.reception.note = "保留另行確認的補充說明";
+  draft.reception.times.push({ time:"17:01", label:"保留婚宴安排", detail:"現有說明" });
+  draft.reception.groups = [{
+    id:"older-dance", name:"舞蹈表演組", status:"confirmed", memberIds:[],
+    periods:[{ label:"既有工作", items:["使用者未發布的婚宴工作"] }]
+  }];
+  const day = draft.schedule.find(({ id }) => id === "wedding-day");
+  const dance = { id:"older-dance-event", time:"19:30", title:"2266 舞團表演", summary:"原有走位細節",
+    note:"保留既有提醒", status:"confirmed" };
+  day.events.push(dance);
+  draft.reception.times.push({ time:dance.time, label:dance.title, scheduleId:dance.id, detail:"保留音樂提示" });
+  const ceremony = draft.teams.find(({ id }) => id === "documentary-photo");
+  ceremony.periods.push({ label:"證婚攝影", items:[
+    { id:"test-ceremony-extension", time:"16:40–16:50", text:"延續攝影", memberIds:["xin-en"] }
+  ] });
+  const spec = { revision:before.revision, data:draft };
+  const review = server.rpc("mergeReception", spec);
+  assert(review.reviews.find(({ name }) => name === "子靖").suggested.includes("groom"));
+  assert.equal(server.grid.length, 3);
+  const choices = Object.fromEntries(review.reviews.map(({ name, suggested }) => [name, suggested[0] || "new"]));
+  const result = server.rpc("mergeReception", { ...spec, choices });
+  assert(result.applied);
+  assert.deepEqual(result.draft.people.slice(0,draft.people.length), draft.people);
+  assert.deepEqual(result.draft.teams.find(({ id }) => id === ceremony.id), ceremony);
+  assert.equal(result.draft.privateNotes, draft.privateNotes);
+  assert.equal(result.draft.reception.note, draft.reception.note);
+  assert(result.draft.reception.times.some(({ label }) => label === "保留婚宴安排"));
+  assert.equal(result.draft.reception.groups.length, 12);
+  assert.match(JSON.stringify(result.draft.reception.groups.find(({ id }) => id === "older-dance")), /使用者未發布的婚宴工作/);
+  assert(result.warnings.some((warning) => /信恩.*16:40–16:50.*16:45/.test(warning)));
+  const events = result.draft.schedule[0].events;
+  assert.equal(events.find(({ id }) => id === "older-dance-event").time, "19:40–20:00");
+  assert.equal(events.filter(({ title }) => title === "舞蹈表演").length, 1);
+  assert.deepEqual(events.find(({ id }) => id === "older-dance-event").details, ["保留音樂提示"]);
+  assert.equal(events.find(({ id }) => id === "couple-leave").time, "16:20");
+  assert.equal(events.find(({ id }) => id === "backdrop-deadline").time, "16:30");
+  assert.equal(events.find(({ id }) => id === "banquet-guest-entry").time, "17:30");
+  assert.equal(result.draft.cleanup.keyTimes[0].scheduleId, "backdrop-deadline");
+  assert.deepEqual(result.draft.reception.groups.find(({ id }) => id === "banquet-advance-team").memberIds,
+    ["en-sheng","yun-xuan","zhe-yuan","yu-chen","chen-xuan","meng-xuan","meng-kai"]);
+
+  const preview = server.rpc("preview", { data:result.draft });
+  assert(!JSON.stringify(preview).includes("private-reception-sentinel"));
+  assert(!JSON.stringify(preview).includes("reception-2026-12-26-v1"));
+  assert(!JSON.stringify(preview).includes("跨會場安排有時間重疊"));
+  const plan = staffExecution.collect(preview, staffPersonalGuide);
+  assert(plan.groups.find(({ key }) => key === "event-banquet-guest-entry").reception);
+  assert(plan.groups.findIndex(({ key }) => key === "event-banquet-dinner-loop") <
+    plan.groups.findIndex(({ key }) => key === "event-banquet-growth-film"));
+  const guideFor = (id) => staffPersonalGuide.build(preview,id,{ execution:plan });
+  const guide = guideFor("meng-kai");
+  assert(guide.roles.some(({ title }) => title === "背板拍照及照片列印"));
+  assert(guide.tasks.some(({ when,place }) => when.startsWith("16:30　婚宴先遣人員") && place === draft.weddingInfo.ceremonyVenue));
+  assert(guide.tasks.some(({ when,place }) => when.startsWith("17:30　婚宴賓客入場") && place.includes("星辰劇場")));
+  assert(!guide.tasks.some(({ text }) => text.includes("接收並妥善保管禮物")));
+  assert(!guideFor("xin-en").tasks.some(({ when,text }) => when.startsWith("16:30") && text.includes("離開")));
+  assert(guideFor("xin-en").tasks.some(({ when }) => when.startsWith("16:45")));
+
+  result.draft.reception.groups.find(({ id }) => id === "banquet-ushers-team").memberIds.push("en-sheng");
+  assert.equal(server.rpc("mergeReception", { revision:before.revision, data:result.draft, choices }).applied, false);
+  const saved = server.rpc("save", { revision:before.revision, data:result.draft });
+  assert.equal(server.json().version,before.published.version);
+  assert.throws(() => server.rpc("mergeReception", { ...spec, choices }),/其他管理者|版本/);
+  const expected = server.rpc("preview", { data:server.rpc("load").draft });
+  const published = server.rpc("publish", { revision:saved.revision });
+  assert.equal(server.json().version,published.published.version);
+  assert.deepEqual(server.json().data,expected);
+  assert(published.history.some(({ version }) => version === before.published.version));
+});
+
+test("reception timing and roles remain editable, hide independently, and keep private work out of preview", () => {
+  const server = simulate();
+  const start = server.rpc("initialize",{ revision:0, data:newDraft() });
+  const spec = { revision:start.revision, data:start.draft };
+  const choices = Object.fromEntries(server.rpc("mergeReception",spec).reviews.map(({ name }) => [
+    name, name === "子靖" ? "groom" : "new"
+  ]));
+  const { draft } = server.rpc("mergeReception",{ ...spec, choices });
+  const events = draft.schedule[0].events;
+  const games = events.find(({ id }) => id === "banquet-games");
+  games.time = "18:46–19:06";
+  games.work.reverse();
+  games.work.splice(games.work.findIndex(({teamId}) => teamId === "banquet-host-team"),1);
+  games.work.unshift({
+    id:"separate-game-task", teamId:"banquet-games-team", memberIds:["hui-lin-bridal"], text:"測試工作順序"
+  });
+  games.work.push({ id:"hidden-banquet-task", hidden:true, text:"private-game-task" });
+  events.find(({ id }) => id === "banquet-flex").hidden = true;
+  draft.sections.schedule = true;
+  const preview = server.rpc("preview",{ data:draft });
+  const flow = staffExecution.collect(preview,staffPersonalGuide);
+  const block = flow.groups.find(({ key }) => key === "event-banquet-games");
+  assert.match(block.label,/18:46–19:06/);
+  assert.equal(block.rows[0].text,"測試工作順序");
+  assert(!block.rows.some(({team}) => team?.id === "banquet-host-team"));
+  assert(!JSON.stringify(preview).includes("private-game-task"));
+  assert(!JSON.stringify(preview).includes("banquet-flex"));
+
+  draft.sections.schedule = false;
+  draft.sections.reception = true;
+  const noBanquet = server.rpc("preview",{ data:draft });
+  assert(!noBanquet.reception);
+  assert(!noBanquet.schedule.flatMap(({events}) => events).some(({reception}) => reception));
+  assert(noBanquet.schedule.flatMap(({events}) => events).some(({id}) => id === "backdrop-deadline"));
 });

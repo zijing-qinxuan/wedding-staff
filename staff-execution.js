@@ -14,6 +14,7 @@ const staffExecution = (() => {
     const settings = data.sections || {};
     const teams = [...(settings.teams ? [] : data.teams || []),
       ...(settings.reception ? [] : data.reception?.groups || [])].filter((team) => !team.hidden);
+    const banquetTeams = new Set((data.reception?.groups || []).map(({ id }) => id));
     const byTeam = new Map(teams.map((team) => [team.id, team]));
     const days = (data.schedule || []).filter((day) => !day.hidden);
     const flow = timing.timeline(days);
@@ -26,34 +27,37 @@ const staffExecution = (() => {
     const venueNames = settings.venues ? [] : (data.venues || []).filter((venue) => !venue.hidden)
       .flatMap(({ name }) => [name, ...name.split("｜").map((part) => part.trim())]).filter(Boolean)
       .sort((a,b) => b.length - a.length);
-    function place(work, team) {
+    function place(work, team, reception = banquetTeams.has(team?.id)) {
       if (settings.venues) return "";
-      return work?.place || team?.place || venueNames.find((name) => team?.name.startsWith(name)) || "";
+      return work?.place || team?.place || (reception ? [data.reception?.venue, data.reception?.hall].filter(Boolean).join("｜")
+        : venueNames.find((name) => team?.name.startsWith(name))) || "";
     }
     function add(row) {
       if (!row.text) return;
       const event = flow.events.get(row.scheduleId);
-      const position = flow.position(row.time || row.phase || "", { scheduleId: row.scheduleId, time: row.time });
+      const reception = Boolean(event?.reception || row.reception);
+      const position = flow.position(row.time || row.phase || "", { scheduleId: row.scheduleId, time: row.time, reception });
       const stage = position.order[1];
-      const key = event ? "event-" + event.id : row.time ? "time-" + row.time : "stage-" + stage;
+      const key = event ? "event-" + event.id : (reception ? "reception-" : "") + (row.time ? "time-" + row.time : "stage-" + stage);
       const title = event?.status === "tentative" && !/^(預計|暫定)/.test(event.title) ? "預計" + event.title : event?.title;
       const label = event ? [event.dayIndex && event.date, event.time, title].filter(Boolean).join("　")
-        : row.time || timing.phaseNames[stage];
+        : row.time || (reception ? "其他婚宴工作" : timing.phaseNames[stage]);
       if (!groups.has(key)) {
         const order = event ? flow.position(event.title, { scheduleId: row.scheduleId }).order : position.order;
-        groups.set(key, { key, label, order, rows: [] });
+        groups.set(key, { key, label, order, rows: [], reception });
       }
       const group = groups.get(key);
+      group.reception ||= reception;
       const identity = JSON.stringify([row.text.trim().replace(/[。.]$/, ""), row.team?.id || row.scope,
         row.time, row.place, row.leaderId, row.memberIds]);
       if (!row.work?.id && group.rows.some((item) => item.identity === identity)) return;
-      group.rows.push({ ...row, identity });
+      group.rows.push({ ...row, identity, reception });
     }
     const rowsFor = (team, period, value, periodIndex, itemIndex) => {
       const work = typeof value === "string" ? { text: value } : value;
       const source = linked.get(work?.id);
       return {
-        text: text(value), work, team, place: place(work, team), leaderId: work?.leaderId,
+        text: text(value), work, team, place: place(work, team), leaderId: work?.leaderId, reception: banquetTeams.has(team.id),
         memberIds: work?.memberIds, scheduleId: source?.eventId || period.scheduleId,
         time: work?.time || (!source && timing.minute(period.label) !== null ? period.label : ""),
         phase: work?.phase || (!source ? period.label : ""),
@@ -68,8 +72,8 @@ const staffExecution = (() => {
         });
       });
     }
-    if (!settings.schedule) for (const event of flow.events.values()) {
-      if (event.timeOnly) continue;
+    for (const event of flow.events.values()) {
+      if (event.timeOnly || settings.schedule && !event.reception) continue;
       for (const [index, item] of (event.work || []).entries()) {
         if (item.hidden) continue;
         const target = { area: "event", id: event.id, field: "work", workId: item.id };
@@ -77,9 +81,9 @@ const staffExecution = (() => {
         else if (!item.workId && (!item.teamId || byTeam.has(item.teamId))) {
           const team = byTeam.get(item.teamId);
           const row = {
-            text: text(item), work: item, team, scope: event.title, place: place(item, team),
+            text: text(item), work: item, team, scope: event.title, place: place(item, team, event.reception),
             leaderId: item.leaderId, memberIds: item.memberIds, scheduleId: event.id,
-            time: item.time, phase: item.phase, target
+            time: item.time, phase: item.phase, target, reception: event.reception
           };
           standalone.push(row);
           registered.set(event.id + "\0" + index, row);
@@ -89,7 +93,7 @@ const staffExecution = (() => {
 
     // Manual rows use their authored order before the derived rows for an event.
     for (const event of flow.events.values()) {
-      if (settings.schedule || event.timeOnly) continue;
+      if (event.timeOnly || settings.schedule && !event.reception) continue;
       for (const [index, item] of (event.work || []).entries()) {
         const reference = byWork.get(item.workId);
         if (!item.hidden && reference && linked.has(item.workId)) {
@@ -108,15 +112,21 @@ const staffExecution = (() => {
         });
       });
     }
-    if (!settings.schedule) for (const event of flow.events.values()) {
-      if (event.timeOnly) continue;
+    for (const event of flow.events.values()) {
+      if (event.timeOnly || settings.schedule && !event.reception) continue;
       const covered = (event.guideTeamIds || []).map((id) => byTeam.get(id)).filter(Boolean);
       for (const team of covered) {
         for (const description of [event.summary, ...(event.details || [])]) {
           add({ text: description, team, scheduleId: event.id, place: place(null, team) });
         }
       }
-      if (!covered.length && !groups.has("event-" + event.id) && !event.overviewHidden) {
+      if (!covered.length && event.reception) {
+        const hasWork = groups.has("event-" + event.id);
+        const summary = hasWork && event.summary === event.title + "。" ? "" : event.summary;
+        for (const description of [summary, ...(event.details || []), event.note]) {
+          add({ text: description, scheduleId: event.id });
+        }
+      } else if (!covered.length && !groups.has("event-" + event.id) && !event.overviewHidden) {
         add({ text: event.summary, scheduleId: event.id });
       }
     }
@@ -141,11 +151,11 @@ const staffExecution = (() => {
       });
     }
     if (!settings.reception) for (const work of data.reception?.advanceTasks || []) add({
-      text: work, scope: "婚宴先遣", phase: "婚宴",
+      text: work, scope: "婚宴先遣", phase: "婚宴", reception: true,
       place: settings.venues ? "" : data.reception.venue
     });
 
-    return { rowsFor, standalone, groups: [...groups.values()].sort((a,b) => compare(a.order,b.order)) };
+    return { rowsFor, standalone, timeline: flow, groups: [...groups.values()].sort((a,b) => compare(a.order,b.order)) };
   }
 
   return { collect, compare, people, text };

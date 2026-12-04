@@ -29,7 +29,7 @@ function staffSchema_() {
     id: id('組別 ID'), name: text('組別名稱'), leaderId: person('負責人', true),
     memberIds: list('組員', person('人員')), supportIds: list('支援人員', person('人員'), true),
     candidateIds: list('姓名待核對', person('人員'), true), deadline: text('完成期限', true),
-    place: text('組別預設地點', true),
+    place: text('組別預設地點', true), external: text('外部單位', true),
     status, hidden: hide, indexHidden: bool('從工作分配索引隱藏'),
     periods: list('各時段工作', obj('工作時段', {
       label: text('時段或工作名稱'), scheduleId: eventRef('連結總流程時間'),
@@ -64,6 +64,7 @@ function staffSchema_() {
         note: text('公開備註', true), internalNote: privateText('內部備註'), status,
         overviewTitle: text('首頁短標題（留空沿用名稱）', true),
         overviewHidden: bool('從首頁總流程隱藏'),
+        reception: bool('列入婚宴總流程'),
         work: list('詳細分工', obj('詳細工作', {
           id: id('詳細工作 ID'), workId: ref('work', '引用組別工作', true),
           text: text('工作內容', true), teamId: ref('team', '相關組別', true), ...execution, hidden: hide
@@ -138,8 +139,9 @@ function staffSchema_() {
       venue: text('場地'), hall: text('廳別'), times: list('婚宴流程', obj('流程項目', {
         ...timed, detail: text('說明', true)
       })),
-      advanceTeam: text('先遣人員說明'), advanceTasks: tasks('先遣工作'), note: text('公開備註', true),
-      groups: list('婚宴工作組別', team, true)
+      advanceTeam: text('先遣人員說明', true), advanceTasks: tasks('先遣工作'), note: text('公開備註', true),
+      groups: list('婚宴工作組別', team, true),
+      updateId: { ...privateText('婚宴更新紀錄'), managed: true }
     })
   });
 }
@@ -274,9 +276,10 @@ function publicStaff_(data) {
         if (key === 'hidden' || key === 'place' && data.sections?.venues) return;
         let input = value[key];
         if (key === 'work' && spec.type === 'list' && input) {
-          input = data.sections?.schedule ? undefined : input.filter((item) => !item.hidden &&
+          input = data.sections?.schedule && !value.reception ? undefined : input.filter((item) => !item.hidden &&
             (!item.workId || visibleWorkIds.has(item.workId)) && (!item.teamId || visibleTeamIds.has(item.teamId)));
         }
+        if (key === 'events' && data.sections?.reception) input = input.filter((event) => !event.reception);
         const item = project(input, spec);
         if (item !== undefined) pairs.push([key, item]);
       });
@@ -302,7 +305,7 @@ function publicStaff_(data) {
     if (value !== undefined) projection[key] = value;
   });
   if (projection.schedule) {
-    const teamIds = new Set((projection.teams || []).map(({ id }) => id));
+    const teamIds = visibleTeamIds;
     const periods = [...(projection.teams || []), ...(projection.reception?.groups || [])].flatMap(({ periods }) => periods);
     const timeLinks = [...periods, ...(projection.cleanup?.keyTimes || []), ...(projection.reception?.times || [])];
     const linked = new Set([
@@ -315,7 +318,7 @@ function publicStaff_(data) {
       projection.schedule = projection.schedule.map((day) => ({
         ...day,
         events: day.events.flatMap((item) => {
-          if (item.guideTeamIds?.length) return [item];
+          if (item.guideTeamIds?.length || item.reception) return [item];
           if (linked.has(item.id)) return [{ id: item.id, time: item.time, timeOnly: true }];
           return [];
         })

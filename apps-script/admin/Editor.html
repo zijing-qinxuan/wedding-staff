@@ -391,7 +391,7 @@ function fieldLabel(spec, key) {
   return key === 'hidden' ? '顯示於網站' : friendly[key] || spec.label;
 }
 function renderField(parent, spec, owner, key, path, data, preferred) {
-  if (spec.type === 'id' || spec.private && !transaction.private) return;
+  if (spec.type === 'id' || spec.managed || spec.private && !transaction.private) return;
   if (spec.type === 'list' && spec.item.type === 'person') {
     renderMembers(parent, spec, owner, key, path, data, preferred);
     return;
@@ -945,7 +945,9 @@ function renderEventWork(parent, event, data, target) {
       if (reference) row.append(node('p','修改內容、時間、地點或人員會同步到原組別與個人指南。這裡的顯示設定與刪除只影響詳細分工。'));
       else {
         renderField(row,specs.teamId,item,'teamId',['teamId'],data);
-        row.append(node('p','發布後會同步出現在相關組別及符合分工的個人指南。'));
+        row.append(node('p', event.reception
+          ? '工作會同步到所選組別及個人指南。留空負責人及工作人員時，依組別名單顯示。'
+          : '發布後會同步出現在相關組別及符合分工的個人指南。'));
       }
       const field = textEditor('工作說明',namesIn(value.text,data),(text) => {
         value.text = text;
@@ -1134,6 +1136,9 @@ function renderTeamForm(parent, team, data, preferred) {
   drawMembers();
   parent.append(members);
   if (spec.place) renderField(parent,spec.place,team,'place',['place'],data,preferred);
+  if (spec.external && data.reception.groups?.includes(team)) {
+    renderField(parent,spec.external,team,'external',['external'],data,preferred);
+  }
   renderCandidates(parent,team,data,() => { drawMembers(); drawLeaders(); });
   renderTeamWork(parent,team,data,preferred);
   parent.append(textEditor('完成期限',namesIn(team.deadline,data),(value) => { team.deadline = value; }).field);
@@ -1283,6 +1288,10 @@ function editRecord(area, id, field, target = {}, create = false) {
     if (!list) { parent.append(node('p','請先在進階設定新增婚禮日期。')); return; }
     const index = create ? list.push(fresh(spec)) - 1 : list.findIndex((item) => item.id === id);
     const record = list[index];
+    if (create && target.receptionEvent) {
+      record.reception = true;
+      record.overviewHidden = true;
+    }
     const extras = area === 'event' ? ['overviewHidden','guideTeamIds','featured','details','note'] : [];
     if (area === 'team') renderTeamForm(parent,record,data,preferred);
     else Object.entries(spec.fields).filter(([key]) => key !== 'work' && !extras.includes(key))
@@ -1302,6 +1311,16 @@ function editRecord(area, id, field, target = {}, create = false) {
       const tools = parent.querySelector(':scope > .entry-tools');
       tools?.remove();
       if (next === undefined) {
+        if (area === 'event' && record.reception) {
+          data.keyTimes = data.keyTimes.filter(({ scheduleId }) => scheduleId !== id);
+          for (const entry of [...data.reception.times, ...data.cleanup.keyTimes,
+            ...teamCollections(data).flatMap((teams) => teams.flatMap(({ periods }) => periods))]) {
+            if (entry.scheduleId !== id) continue;
+            if ('time' in entry) entry.time = record.time;
+            else entry.label = record.time + '　' + entry.label;
+            delete entry.scheduleId;
+          }
+        }
         parent.replaceChildren(node('p','此項目將從草稿刪除。請套用修改。'));
       } else entryTools(parent, list, next, titleFor(record,spec,next,data), refreshTools);
     };
@@ -1310,7 +1329,13 @@ function editRecord(area, id, field, target = {}, create = false) {
       controls.append(node('summary','組別順序及刪除'));
       parent.append(controls);
       const redraw = (next) => {
-        if (next === undefined) parent.replaceChildren(node('p','此組別將從草稿刪除。請套用修改。'));
+        if (next === undefined) {
+          if (data.reception.groups === list) for (const event of scheduleEvents(data)) {
+            if (event.guideTeamIds) event.guideTeamIds = event.guideTeamIds.filter((teamId) => teamId !== id);
+            for (const work of event.work || []) if (work.teamId === id) delete work.teamId;
+          }
+          parent.replaceChildren(node('p','此組別將從草稿刪除。已編入總流程的獨立工作仍會保留。請套用修改。'));
+        }
         else {
           controls.querySelector('.entry-tools')?.remove();
           entryTools(controls,list,next,namesIn(record.name,data),redraw);
@@ -1363,7 +1388,7 @@ function showRecords(kind, records, title, options = {}) {
   const label = { event:'流程項目', team:'工作組別', camera:'直播機位' }[kind];
   body.append(button('新增' + label, () => editRecord(kind, null, kind === 'event' ? 'time' : 'name', options, true)));
   optionsList(body, records, ({ id }) => editRecord(kind, id, undefined, options),
-    (item) => (item.hidden || kind === 'event' && item.overviewHidden ? '已隱藏｜' : '') +
+    (item) => (item.hidden || kind === 'event' && item.overviewHidden && !options.receptionEvent ? '已隱藏｜' : '') +
       (kind === 'event' ? item.time + '　' : kind === 'camera' ? '機位 ' : '') +
       namesIn(item.name || item.title || item.label || item.operator || draft.people.find(({ id }) => id === item.operatorId)?.name || '固定機位', draft));
 }
@@ -1385,8 +1410,16 @@ function showLibrary() {
   if (selectedSection === 'schedule') { showScheduleList(); return; }
   const body = panel(selectedSection === 'reception' ? '婚宴內容' : '工作分配及各組指南');
   const actions = selectedSection === 'reception' ? [
-    ['婚宴時間、場地及先遣', () => editArea('reception','times')],
-    ['婚宴工作組別', () => showRecords('team',draft.reception.groups || [],'婚宴工作組別',{ reception:true })]
+    ['婚宴總流程與詳細分工', () => showRecords('event',scheduleEvents(draft).filter((event) => event.reception),
+      '婚宴總流程與詳細分工',{ receptionEvent:true })],
+    ['婚宴場地及補充說明', () => editArea('reception','venue')],
+    ['婚宴工作組別', () => showRecords('team',draft.reception.groups || [],'婚宴工作組別',{ reception:true })],
+    ['跨會場時間提醒', () => perform(async () => {
+      const warnings = await rpc('receptionWarnings',{ data:draft });
+      const content = panel('跨會場時間提醒');
+      appendReceptionWarnings(content,warnings);
+    },'讀取時間提醒失敗')],
+    ['套用 12 月 26 日婚宴安排', () => showReceptionUpdate()]
   ] : [
     ['工作組別及未顯示的組別', () => showRecords('team',draft.teams,'工作組別')],
     ['直播機位', () => showRecords('camera',draft.cameraPositions,'直播機位')],
@@ -1394,6 +1427,70 @@ function showLibrary() {
       .map((area) => [areas[area][0], () => editArea(area)])
   ];
   optionsList(body, actions, ([, select]) => select(), ([title]) => title);
+}
+
+function appendReceptionWarnings(body, warnings) {
+  if (!warnings.length) {
+    body.append(node('p','目前有明確時間的分工沒有顯示跨會場重疊。'));
+    return;
+  }
+  const list = node('ul');
+  warnings.forEach((warning) => list.append(node('li',warning)));
+  body.append(list);
+}
+
+function showReceptionUpdate(choices = {}) {
+  return perform(async () => {
+    const result = await rpc('mergeReception',{ revision:model.revision, data:draft, choices });
+    const body = panel('套用 12 月 26 日婚宴安排');
+    if (result.reviews) {
+      body.append(node('p','請確認要沿用哪一筆人員資料，或建立新的人員。沿用時會保留原姓名及證婚職責。'));
+      const fields = node('div');
+      fields.className = 'fields';
+      const selections = result.reviews.map(({ name, exact, suggested }) => {
+        const picker = node('select');
+        const matches = exact ? draft.people.filter((person) => person.name === name) : [...draft.people];
+        matches.sort((a,b) => Number(suggested.includes(b.id)) - Number(suggested.includes(a.id)));
+        picker.append(new Option('請選擇',''), ...matches.map((person) => new Option(
+          person.name + (suggested.includes(person.id) ? '（可能是同一位）' : '') +
+          (exact ? '・' + (personLinks(draft,person,model.schema).map((link) => link.label).slice(0,2).join('、') || '尚無工作關聯') : ''),
+          person.id
+        )));
+        if (!exact) picker.append(new Option('建立新的人員「' + name + '」','new'));
+        const label = node('label');
+        label.className = 'field';
+        label.append(node('span',name),picker);
+        fields.append(label);
+        return [name,picker];
+      });
+      const next = button('確認人員', () => showReceptionUpdate({
+        ...choices,...Object.fromEntries(selections.map(([name, picker]) => [name,picker.value]))
+      }), 'primary');
+      next.disabled = true;
+      fields.onchange = () => { next.disabled = selections.some(([, picker]) => !picker.value); };
+      body.append(fields);
+      get('panel-actions').replaceChildren(button('取消',closePanel),next);
+      get('panel-actions').hidden = false;
+    } else if (!result.applied) {
+      body.append(node('p','目前的草稿已套用這份婚宴安排。可從婚宴總流程及工作組別繼續編輯。'));
+      appendReceptionWarnings(body,result.warnings);
+    } else {
+      body.append(node('p','新人 16:20 離開證婚會場。七位先遣人員 16:30 離場、17:00 抵達晶宴。婚宴 17:30 開放賓客入場。'));
+      body.append(node('p','套用後可在網站預覽核對婚宴總流程、詳細分工及各組指南。核對後請儲存草稿，再決定何時發布。'));
+      appendReceptionWarnings(body,result.warnings);
+      const apply = button('套用至草稿預覽', () => perform(async () => {
+        const projected = await rpc('preview',{ data:result.draft });
+        draft = result.draft;
+        visibleDraft = projected;
+        dirty = true;
+        dismissPanel();
+        renderPreview();
+        message('已套用婚宴安排，可先預覽再儲存草稿。');
+      },'無法套用婚宴安排'),'primary');
+      get('panel-actions').replaceChildren(button('取消',closePanel),apply);
+      get('panel-actions').hidden = false;
+    }
+  },'無法準備婚宴更新');
 }
 function download(value) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(value,null,2)], { type:'application/json' }));
@@ -1558,6 +1655,7 @@ function reviewChanges(before, after, schema) {
   let privateChanged = false;
   const add = (title, before, after) => entries.push({ title, before, after });
   function walk(a,b,spec,path,key) {
+    if (spec.managed) return;
     if (spec.private) { privateChanged ||= !same(a,b); return; }
     if (spec.type === 'id') return;
     const label = fieldLabel(spec,key);
