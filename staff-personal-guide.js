@@ -1,6 +1,8 @@
 const staffPersonalGuide = (() => {
   "use strict";
 
+  const roster = typeof module !== "undefined" && module.exports ? require("./staff-roster.js") : staffRoster;
+  const workText = roster.workText;
   const timedText = /(?:(上午|下午|晚上)\s*)?(\d{1,2})[:：](\d{2})/;
   const phases = [
     /上午|早上|彩排|婚禮佈置|婚禮布置/,
@@ -88,7 +90,7 @@ const staffPersonalGuide = (() => {
     const mention = new RegExp(ref, "g");
     const first = new RegExp("^(?:" + ref + ")");
     const separator = /^\s*(?:、|／|\/|及|與|和)\s*/;
-    const display = (text = "") => text.replace(/\{person:([^{}]+)\}/g, (_, id) => byId.get(id) || "待公布");
+    const display = (text = "") => text.replace(/\{person:([^{}]+)\}/g, (_, id) => byId.get(id) || "");
 
     function readNames(input) {
       let rest = input.trim();
@@ -125,11 +127,6 @@ const staffPersonalGuide = (() => {
     }
 
     return { byId, display, heading, subject };
-  }
-
-  function workText(value) {
-    if (typeof value === "string") return value;
-    return !value?.hidden && value?.text || "";
   }
 
   const remainder = /^(?:其餘|其他)(?:同組人員|組員|招待員|工作人員)/;
@@ -234,9 +231,9 @@ const staffPersonalGuide = (() => {
       if (leader) role(scope, "負責人");
       else if (regular) role(scope, "組員");
       if (support) role(scope, "支援");
-      if ((team.candidateIds || []).includes(personId)) {
+      const candidate = (team.candidateIds || []).includes(personId);
+      if (candidate) {
         role(scope, "姓名待核對");
-        if (!active) return;
       }
       const options = { reception: banquet };
       if (active) add(scope, "組別期限", team.deadline, team.deadline?.match(timedText)?.[0] || "完成期限", { ...options, fallback: phase(team.deadline || "") });
@@ -255,12 +252,17 @@ const staffPersonalGuide = (() => {
           const assignment = execution?.rowsFor(team, period, item, 0, itemIndex);
           const timing = { ...options, scheduleId: assignment?.scheduleId || period.scheduleId, fallback,
             time: item?.time, place: assignment?.place || (!settings.venues ? item?.place || team.place : "") };
-          const assigned = [item?.leaderId, ...(item?.memberIds || [])].filter(Boolean);
+          const assigned = roster.assignedPeople(item);
           const when = item?.phase || (item?.id && assignment?.scheduleId !== period.scheduleId ? "" : label);
-          if (assigned.length) {
-            if (assigned.includes(personId)) add(scope, "個人分工", text, when, timing);
+          if (!roster.usesTeamRoster(item)) {
+            if (assigned.includes(personId)) {
+              if (item.role) role(scope, item.role);
+              else if (!active) role(scope, item.leaderId === personId ? "工作負責人" : "工作人員");
+              add(scope, "個人分工", text, when, timing);
+            }
             return;
           }
+          if (candidate && !active) return;
           // Named camera positions and fixed cameras are covered by their
           // structured operators where that section is published.
           const cameraCode = period.label === "機位" && text.match(/^([\w-]+)[：:]/)?.[1];
@@ -271,6 +273,7 @@ const staffPersonalGuide = (() => {
           periodTasks(scope, [item], when, { member: active, owner, timing });
         });
       }
+      if (candidate && !active) return;
       periodTasks(scope, team.notes || [], "", { timing: options });
       for (const event of flow.events.values()) {
         if (event.timeOnly || !event.guideTeamIds?.includes(team.id)) continue;
@@ -283,13 +286,14 @@ const staffPersonalGuide = (() => {
     teams.forEach((team) => collectTeam(team, false));
     (reception?.groups || []).filter((team) => !team.hidden).forEach((team) => collectTeam(team, true));
     for (const row of execution?.standalone || []) {
-      const assigned = [row.leaderId, ...(row.memberIds || [])].filter(Boolean);
+      const assigned = roster.assignedPeople(row.work);
       const belongs = row.team && [row.team.leaderId, ...(row.team.memberIds || []), ...(row.team.supportIds || [])].includes(personId);
       const scope = row.team ? scopeFor(row.team, row.reception) : { title: row.scope, target: row.reception ? "reception" : "schedule" };
       const event = flow.events.get(row.scheduleId);
       const label = row.phase || (row.reception && event?.title
         ? (event.status === "tentative" && !/^(預計|暫定)/.test(event.title) ? "預計" : "") + event.title : "");
       if (!assigned.length) {
+        if (!roster.usesTeamRoster(row.work)) continue;
         if (row.reception && belongs && row.team.leaderId === personId && !row.team.memberIds.length) {
           add(scope, "個人分工", row.text, label, row);
         } else if (row.reception && belongs && row.team) {
@@ -298,7 +302,8 @@ const staffPersonalGuide = (() => {
         continue;
       }
       if (!assigned.includes(personId)) continue;
-      if (!belongs) role(scope, row.leaderId === personId ? "工作負責人" : "工作人員");
+      if (row.work.role) role(scope, row.work.role);
+      else if (!belongs) role(scope, row.leaderId === personId ? "工作負責人" : "工作人員");
       add(scope, "個人分工", row.text, label, row);
     }
     if (reception && names.heading(reception.advanceTeam || "")?.ids.includes(personId)) {

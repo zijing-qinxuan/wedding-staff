@@ -1,8 +1,8 @@
 const staffExecution = (() => {
   "use strict";
 
-  const text = (value) => typeof value === "string" ? value : value?.hidden ? "" : value?.text || "";
-  const people = (work) => [...new Set([work?.leaderId, ...(work?.memberIds || [])].filter(Boolean))];
+  const roster = typeof module !== "undefined" && module.exports ? require("./staff-roster.js") : staffRoster;
+  const text = roster.workText;
   const compare = (a, b) => {
     for (let i = 0; i < a.length; i++) {
       if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
@@ -23,6 +23,7 @@ const staffExecution = (() => {
     const groups = new Map();
     const registered = new Map();
     const byWork = new Map();
+    const layoutFor = (event) => event?.detailLayout || (!event ? data.executionLayout : null) || {};
     // Match only a venue name explicitly present in the group title.
     const venueNames = settings.venues ? [] : (data.venues || []).filter((venue) => !venue.hidden)
       .flatMap(({ name }) => [name, ...name.split("｜").map((part) => part.trim())]).filter(Boolean)
@@ -33,7 +34,7 @@ const staffExecution = (() => {
         : venueNames.find((name) => team?.name.startsWith(name))) || "";
     }
     function add(row) {
-      if (!row.text) return;
+      if (!row.text && !row.heading) return;
       const event = flow.events.get(row.scheduleId);
       const reception = Boolean(event?.reception || row.reception);
       const position = flow.position(row.time || row.phase || "", { scheduleId: row.scheduleId, time: row.time, reception });
@@ -44,8 +45,9 @@ const staffExecution = (() => {
         : row.time || (reception ? "其他婚宴工作" : timing.phaseNames[stage]);
       if (!groups.has(key)) {
         const order = event ? flow.position(event.title, { scheduleId: row.scheduleId }).order : position.order;
-        groups.set(key, { key, label, order, rows: [], reception });
+        groups.set(key, { key, eventId: event?.id, label, order, rows: [], reception });
       }
+      if (!row.text) return;
       const group = groups.get(key);
       group.reception ||= reception;
       const identity = JSON.stringify([row.text.trim().replace(/[。.]$/, ""), row.team?.id || row.scope,
@@ -61,7 +63,8 @@ const staffExecution = (() => {
         memberIds: work?.memberIds, scheduleId: source?.eventId || period.scheduleId,
         time: work?.time || (!source && timing.minute(period.label) !== null ? period.label : ""),
         phase: work?.phase || (!source ? period.label : ""),
-        target: source?.target || { area: "team", id: team.id, periodIndex, itemIndex }
+        key: work?.id ? "work:" + work.id : ["team",team.id,periodIndex,itemIndex].join(":"),
+        target: { area: "team", id: team.id, periodIndex, itemIndex, sourceId: work?.id }
       };
     };
 
@@ -77,13 +80,13 @@ const staffExecution = (() => {
       for (const [index, item] of (event.work || []).entries()) {
         if (item.hidden) continue;
         const target = { area: "event", id: event.id, field: "work", workId: item.id };
-        if (item.workId && byWork.has(item.workId)) linked.set(item.workId, { eventId: event.id, target });
+        if (item.workId && byWork.has(item.workId)) linked.set(item.workId, { eventId: event.id });
         else if (!item.workId && (!item.teamId || byTeam.has(item.teamId))) {
           const team = byTeam.get(item.teamId);
           const row = {
             text: text(item), work: item, team, scope: event.title, place: place(item, team, event.reception),
             leaderId: item.leaderId, memberIds: item.memberIds, scheduleId: event.id,
-            time: item.time, phase: item.phase, target, reception: event.reception
+            time: item.time, phase: item.phase, target, key: "event-work:" + item.id, reception: event.reception
           };
           standalone.push(row);
           registered.set(event.id + "\0" + index, row);
@@ -98,7 +101,7 @@ const staffExecution = (() => {
         const reference = byWork.get(item.workId);
         if (!item.hidden && reference && linked.has(item.workId)) {
           const { team, period, item: work, periodIndex, itemIndex } = reference;
-          add(rowsFor(team, period, work, periodIndex, itemIndex));
+          add({ ...rowsFor(team, period, work, periodIndex, itemIndex), linkId: item.id });
         } else {
           const row = registered.get(event.id + "\0" + index);
           if (row) add(row);
@@ -114,51 +117,68 @@ const staffExecution = (() => {
     }
     for (const event of flow.events.values()) {
       if (event.timeOnly || settings.schedule && !event.reception) continue;
+      const key = "event-" + event.id;
       const covered = (event.guideTeamIds || []).map((id) => byTeam.get(id)).filter(Boolean);
+      const descriptions = [["summary", event.summary], ...(event.details || []).map((text,index) => ["details:" + index,text])];
       for (const team of covered) {
-        for (const description of [event.summary, ...(event.details || [])]) {
-          add({ text: description, team, scheduleId: event.id, place: place(null, team) });
+        for (const [field,description] of descriptions) {
+          add({ text: description, team, scheduleId: event.id, key: "guide:" + team.id + ":" + field,
+            target: { area: "event", id:event.id, sourceField:field, teamId:team.id }, place: place(null, team) });
         }
       }
+      const layout = layoutFor(event);
+      const hasWork = groups.get(key)?.rows.length;
+      const summary = layout.summary ?? (!covered.length &&
+        (event.reception ? !(hasWork && event.summary === event.title + "。") : !hasWork && !event.overviewHidden) ? event.summary : "");
+      if (summary) add({ text:summary, scheduleId:event.id, key:"timeline-summary", target:{ area:"event", id:event.id, timelineSummary:true } });
       if (!covered.length && event.reception) {
-        const hasWork = groups.has("event-" + event.id);
-        const summary = hasWork && event.summary === event.title + "。" ? "" : event.summary;
-        for (const description of [summary, ...(event.details || []), event.note]) {
-          add({ text: description, scheduleId: event.id });
+        for (const [field, description] of [...descriptions.slice(1), ["note",event.note]]) {
+          add({ text:description, scheduleId:event.id, key:"event:" + field, target:{ area:"event", id:event.id, sourceField:field } });
         }
-      } else if (!covered.length && !groups.has("event-" + event.id) && !event.overviewHidden) {
-        add({ text: event.summary, scheduleId: event.id });
       }
+      if (!groups.has(key) && (event.reception || !event.overviewHidden || layout.onlyTitle)) add({ scheduleId:event.id, heading:true });
     }
     if (!settings.teams) {
-      for (const manager of data.management || []) {
-        if (manager.hidden) continue;
-        for (const work of manager.duties || []) add({
-          text: work, scope: manager.role, leaderId: manager.personId
-        });
+      for (const [index,manager] of (data.management || []).filter((item) => !item.hidden).entries()) {
+        (manager.duties || []).forEach((work,itemIndex) => add({
+          text: work, scope: manager.role, leaderId: manager.personId, key:["management",index,itemIndex].join(":"),
+          target:{ area:"management", sourcePath:[index,"duties",itemIndex] }
+        }));
       }
-      for (const item of data.assignments || []) {
-        if (item.hidden) continue;
+      for (const [index,item] of (data.assignments || []).filter((item) => !item.hidden).entries()) {
         const scope = item.from + " → " + item.to;
-        add({ text: item.returnTo, scope, leaderId: item.personId, phase: item.trigger, handoff: true });
+        add({ text: item.returnTo, scope, leaderId: item.personId, phase: item.trigger, handoff: true,
+          key:"assignments:" + index, target:{ area:"assignments", sourcePath:[index,"returnTo"] } });
       }
     }
-    if (!settings.cleanup) for (const area of data.cleanup?.areas || []) {
-      if (area.hidden) continue;
-      for (const work of area.items || []) add({
+    if (!settings.cleanup) for (const [index,area] of (data.cleanup?.areas || []).filter((item) => !item.hidden).entries()) {
+      (area.items || []).forEach((work,itemIndex) => add({
         text: work, scope: area.name, leaderId: area.leaderId, coordinating: true,
-        phase: "撤場", place: settings.venues ? "" : area.name
-      });
+        phase: "撤場", place: settings.venues ? "" : area.name, key:["cleanup",index,itemIndex].join(":"),
+        target:{ area:"cleanup", sourcePath:["areas",index,"items",itemIndex] }
+      }));
     }
-    if (!settings.reception) for (const work of data.reception?.advanceTasks || []) add({
+    if (!settings.reception) (data.reception?.advanceTasks || []).forEach((work,index) => add({
       text: work, scope: "婚宴先遣", phase: "婚宴", reception: true,
-      place: settings.venues ? "" : data.reception.venue
-    });
+      place: settings.venues ? "" : data.reception.venue, key:"advance:" + index,
+      target:{ area:"reception", sourcePath:["advanceTasks",index] }
+    }));
 
-    return { rowsFor, standalone, timeline: flow, groups: [...groups.values()].sort((a,b) => compare(a.order,b.order)) };
+    const catalog = [...groups.values()].sort((a,b) => compare(a.order,b.order)).map((group) => {
+      const layout = layoutFor(flow.events.get(group.eventId));
+      const order = new Map((layout.order || []).map((key,index) => [key,index]));
+      const rows = [...group.rows].sort((a,b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity) || 0);
+      return { ...group, rows };
+    });
+    const visibleGroups = catalog.map((group) => {
+      const layout = layoutFor(flow.events.get(group.eventId));
+      return { ...group, rows: layout.onlyTitle ? [] : group.rows.filter(({ key }) =>
+        !layout.omitted?.includes(key) && !layout.detached?.includes(key)) };
+    }).filter((group) => group.eventId || group.rows.length);
+    return { rowsFor, standalone, timeline: flow, groups: visibleGroups, catalog };
   }
 
-  return { collect, compare, people, text };
+  return { collect, compare, people: roster.assignedPeople, text };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = staffExecution;

@@ -16,8 +16,16 @@ function staffSchema_() {
     memberIds: list('工作人員', person('人員'), true),
     place: text('工作地點', true), time: text('工作時間', true), phase: text('工作階段', true)
   };
+  const workRole = {
+    role: text('角色名稱', true), status: { ...status, label: '指派狀態', optional: true }
+  };
+  const detailLayout = {
+    order: list('詳細分工顯示順序', { type: 'rowKey', label: '工作列' }, true),
+    omitted: list('在總流程隱藏的工作', { type: 'rowKey', label: '工作列' }, true),
+    detached: list('已解除總流程顯示關聯的工作', { type: 'rowKey', label: '工作列' }, true)
+  };
   const workItem = { ...obj('工作事項', {
-    id: { ...id('工作 ID'), optional: true }, text: text('工作內容'), ...execution,
+    id: { ...id('工作 ID'), optional: true }, text: text('工作內容', true), ...workRole, ...execution,
     detailManaged: bool('從總流程選擇是否顯示'), hidden: bool('僅供管理者查看')
   }), type: 'workItem' };
   const eventRef = (label) => ref('event', label, true);
@@ -53,6 +61,7 @@ function staffSchema_() {
       reception: bool('隱藏婚宴')
     }), optional: true },
     privateNotes: privateText('內部備註'),
+    executionLayout: { ...obj('其他工作分工版面', detailLayout), optional: true, managed: true },
     keyTimes: list('首頁重要時間', obj('重要時間', {
       time: text('首頁時間'), label: text('名稱'), scheduleId: ref('event', '對應流程'), hidden: hide
     })),
@@ -60,14 +69,17 @@ function staffSchema_() {
       id: id('日期 ID'), date: text('日期'), title: text('標題'), hidden: hide,
       events: list('流程項目', obj('流程項目', {
         id: id('流程 ID'), time: text('時間'), title: text('名稱'),
-        summary: text('工作摘要'), details: { ...tasks('詳細工作'), optional: true },
+        summary: { ...text('工作摘要'), allowBlank: true }, details: { ...tasks('詳細工作'), optional: true },
         note: text('公開備註', true), internalNote: privateText('內部備註'), status,
         overviewTitle: text('首頁短標題（留空沿用名稱）', true),
         overviewHidden: bool('從首頁總流程隱藏'),
         reception: bool('列入婚宴總流程'),
+        detailLayout: { ...obj('總流程專用顯示設定', {
+          ...detailLayout, onlyTitle: bool('只顯示活動名稱'), summary: text('總流程專用摘要', true)
+        }), optional: true, managed: true },
         work: list('詳細分工', obj('詳細工作', {
           id: id('詳細工作 ID'), workId: ref('work', '引用組別工作', true),
-          text: text('工作內容', true), teamId: ref('team', '相關組別', true), ...execution, hidden: hide
+          text: text('工作內容', true), teamId: ref('team', '相關組別', true), ...workRole, ...execution, hidden: hide
         }), true),
         guideTeamIds: list('顯示完整流程的工作組別', ref('team', '工作組別'), true),
         featured: bool('強調此流程'), hidden: hide
@@ -101,7 +113,7 @@ function staffSchema_() {
     cameraPositions: list('直播機位', obj('直播機位', {
       id: id('機位 ID'), label: { ...text('公開機位代號，例如 A 或備用', true), maxLength: 8 },
       operatorId: person('負責人', true), operator: text('機位名稱，例如固定攝影機', true),
-      device: text('設備'), place: text('位置'), work: text('分工'), hidden: hide
+      status: { ...status, optional: true }, device: text('設備'), place: text('位置'), work: text('分工'), hidden: hide
     })),
     avCues: list('影音執行提示', obj('影音提示', {
       moment: text('婚禮環節'), video: text('畫面'), audio: text('聲音及操作'), hidden: hide
@@ -121,7 +133,7 @@ function staffSchema_() {
     }),
     photoServices: list('其他攝影工作', obj('攝影工作', {
       label: text('類別'), title: text('標題'), duties: list('人員分工', obj('分工', {
-        personId: person('人員'), work: text('工作內容')
+        personId: person('人員'), work: text('工作內容'), hidden: hide
       })), notes: tasks('服務說明'), hidden: hide
     }), true),
     cleanup: obj('撤場', {
@@ -166,7 +178,10 @@ function validateStaff_(data) {
     if (errors.length >= 22) return;
     if (value === undefined && field.optional) return;
     if (field.type === 'workItem') {
-      if (typeof value === 'string') return visit(value, field.fields.text, path);
+      if (typeof value === 'string') return visit(value, { ...field.fields.text, optional: false }, path);
+      if (value && !String(value.role || '').trim() && !String(value.text || '').trim()) {
+        errors.push(path + '：請輸入角色名稱或工作內容。');
+      }
       return visit(value, { ...field, type: 'object' }, path);
     }
     if (field.type === 'object') {
@@ -186,13 +201,15 @@ function validateStaff_(data) {
       if (typeof value !== 'boolean') errors.push(path + '：需要顯示狀態');
       return;
     }
-    if (typeof value !== 'string' || value.length > (field.maxLength || (field.private ? 12000 : 2500)) || (!field.optional && !value.trim())) {
+    if (typeof value !== 'string' || value.length > (field.maxLength || (field.private ? 12000 : 2500)) ||
+        (!field.optional && !field.allowBlank && !value.trim())) {
       errors.push(path + '：請輸入有效內容');
       return;
     }
     if (!value && field.optional) return;
     if (field.type === 'status' && !statuses.includes(value)) errors.push(path + '：狀態無效');
     if (field.type === 'id' && !idPattern.test(value)) errors.push(path + '：ID 格式有誤');
+    if (field.type === 'rowKey' && !/^[a-zA-Z0-9:-]{1,210}$/.test(value)) errors.push(path + '：工作列格式有誤');
     if (['person', 'team', 'event', 'work'].includes(field.type)) refs.push([field.type, value, path]);
     if (field.type === 'text' && !field.private) {
       for (const token of value.matchAll(tokenPattern)) refs.push(['person', token[1], path]);
@@ -225,7 +242,7 @@ function validateStaff_(data) {
       if (Object.keys(item).some((key) => !['id','workId','hidden'].includes(key))) {
         errors.push('詳細分工：請在引用來源設定工作內容、人員、地點及時間。');
       }
-    } else if (!item.text?.trim()) errors.push('詳細分工：請輸入獨立工作內容。');
+    } else if (!item.text?.trim() && !item.role?.trim()) errors.push('詳細分工：請輸入角色名稱或工作內容。');
   });
   index(data.schedule, '日期');
   index(data.venues, '場地');
@@ -236,14 +253,16 @@ function validateStaff_(data) {
       if (members.length !== new Set(members).size) errors.push(team.name + '：組員名單有重複人員');
     });
   });
-  data.cameraPositions.forEach((camera) => {
-    if (!camera.operatorId && !camera.operator) errors.push('機位 ' + camera.id + '：請選擇負責人或填寫機位名稱');
-  });
   refs.forEach(([kind, key, path]) => {
     if (!ids[kind].has(key)) errors.push(path + '：找不到參照 ' + key);
   });
   if (errors.length) throw new Error(errors.slice(0, 22).join('\n'));
   if (JSON.stringify(data).length > 240000) throw new Error('資料超過單一版本容量。');
+}
+
+function confirmedAssignment_(record) {
+  return record.status === 'pending' && (record.leaderId || record.memberIds?.length || record.operatorId)
+    ? 'confirmed' : record.status;
 }
 
 function publicStaff_(data) {
@@ -257,6 +276,10 @@ function publicStaff_(data) {
   const visibleTeamIds = new Set(visibleTeams.map(({ id }) => id));
   const visibleWorkIds = new Set(visibleTeams.flatMap(({ periods }) => periods.filter((period) => !period.hidden)
     .flatMap(({ items }) => items.filter((item) => item?.id && !item.hidden).map(({ id }) => id))));
+  const visibleEventWorkIds = new Set(data.schedule.filter((day) => !day.hidden).flatMap(({ events }) => events
+    .filter((event) => !event.hidden && !(event.reception ? data.sections?.reception : data.sections?.schedule))
+    .flatMap(({ work }) => (work || []).filter((item) => !item.hidden && (!item.teamId || visibleTeamIds.has(item.teamId)))
+      .map(({ id }) => id))));
   const linkedWorkIds = new Set(data.schedule.flatMap(({ events }) => events.flatMap(({ work }) =>
     (work || []).map(({ workId }) => workId).filter(Boolean))));
   function project(value, field) {
@@ -274,7 +297,11 @@ function publicStaff_(data) {
       const pairs = [];
       Object.entries(field.fields).forEach(([key, spec]) => {
         if (key === 'hidden' || key === 'place' && data.sections?.venues) return;
+        if (key === 'summary' && value.onlyTitle) return;
         let input = value[key];
+        if (key === 'status' && (field.fields.phase || field.fields.operatorId)) input = confirmedAssignment_(value);
+        if ((key === 'host' && value.hostId || key === 'operator' && value.operatorId) &&
+            /^待公布[。.]?$/.test(input || '')) return;
         if (key === 'work' && spec.type === 'list' && input) {
           input = data.sections?.schedule && !value.reception ? undefined : input.filter((item) => !item.hidden &&
             (!item.workId || visibleWorkIds.has(item.workId)) && (!item.teamId || visibleTeamIds.has(item.teamId)));
@@ -286,6 +313,12 @@ function publicStaff_(data) {
       return Object.fromEntries(pairs);
     }
     if (field.type === 'list') return value.map((item) => project(item, field.item)).filter((item) => item !== undefined);
+    if (field.type === 'rowKey') {
+      const [kind,id] = value.split(':');
+      if (kind === 'work' && !visibleWorkIds.has(id) ||
+          kind === 'event-work' && !visibleEventWorkIds.has(id) ||
+          (kind === 'team' || kind === 'guide') && !visibleTeamIds.has(id)) return undefined;
+    }
     if (field.type === 'person' && value) publicPeople.add(value);
     if (field.type !== 'text') return value;
     return value.replace(/\{person:([^{}]+)\}/g, (_, id) => {
@@ -355,17 +388,20 @@ function linkStaffNames_(data) {
   const byName = new Map();
   data.people.forEach(({ id, name }) => byName.set(name, byName.has(name) ? null : id));
   const names = [...byName].filter(([name, id]) => id && name.length >= 2).map(([name]) => name).sort((a, b) => b.length - a.length);
-  if (!names.length) return data;
   const escaped = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const mentions = new RegExp('\\{person:[^{}]+\\}|' + escaped.join('|'), 'g');
+  const mentions = new RegExp(['\\{person:[^{}]+\\}', ...escaped].join('|'), 'g');
   function visit(value, field) {
     if (field.private || value === undefined) return value;
     if (field.type === 'workItem') {
       return typeof value === 'string' ? visit(value, field.fields.text) : visit(value, { ...field, type: 'object' });
     }
-    if (field.type === 'object') return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, visit(item, field.fields[key])])
-    );
+    if (field.type === 'object') {
+      const result = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item, field.fields[key])]));
+      if (result.status && (field.fields.phase || field.fields.operatorId)) result.status = confirmedAssignment_(result);
+      if (result.hostId && /^待公布[。.]?$/.test(result.host || '')) delete result.host;
+      if (result.operatorId && /^待公布[。.]?$/.test(result.operator || '')) delete result.operator;
+      return result;
+    }
     if (field.type === 'list') return value.map((item) => visit(item, field.item));
     if (field.type !== 'text' || field.maxLength) return value;
     return value.replace(mentions, (match) => byName.has(match) ? '{person:' + byName.get(match) + '}' : match);

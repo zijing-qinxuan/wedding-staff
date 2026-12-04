@@ -68,7 +68,7 @@
   }
 
   function personName(id) {
-    return people.get(id) || "待公布";
+    return people.get(id) || "";
   }
 
   function personNode(id) {
@@ -83,6 +83,7 @@
   }
 
   function personParagraph(target, prefix, id, suffix = "", className) {
+    if (!people.has(id)) return;
     const line = element("p", className, prefix);
     line.append(personNode(id), document.createTextNode(suffix));
     target.append(line);
@@ -126,6 +127,9 @@
         editAt(clock, title + "時間", { ...(linked ? { area: "event", id: linked.id } : target), field: "time" }, displayedTime);
         editAt(description, title, id ? { ...target, field: fullTitle ? "title" : "overviewTitle", overviewLabel: title }
           : { ...target, field: "label" });
+        if (id) editAt(description, title + "流程與詳細分工", { ...target, field:"work" }, "編輯流程");
+        else if (section === "reception") editAt(description, title + "流程與詳細分工",
+          { area:"legacyReception", index:previewIndex }, "編輯流程");
       }
       row.append(clock, description);
       rows.append(row);
@@ -172,14 +176,24 @@
       button.disabled = button.dataset.mode === "detail" && !personalEnabled;
       button.setAttribute("aria-pressed", String(button.dataset.mode === (detailed ? "detail" : "overview")));
     });
-    if (detailed) renderExecutionGroups(content, execution.groups);
+    if (detailed) renderExecutionGroups(content, executionGroupsForView());
+  }
+
+  function executionGroupsForView() {
+    if (!editSelection) return execution.groups;
+    const visible = new Map(execution.groups.map((group) => [group.key,group]));
+    return execution.catalog.map((group) => visible.get(group.key) || { ...group,rows:[] });
   }
 
   function renderExecutionGroups(content, groups) {
     content.replaceChildren();
     for (const group of groups) {
       const block = element("section", "execution-group");
-      block.append(element("h3", "", group.label));
+      const heading = element("h3", "", group.label);
+      const target = group.eventId ? { area:"event", id:group.eventId, field:"work" }
+        : group.legacyIndex !== undefined ? { area:"legacyReception", index:group.legacyIndex } : { area:"execution", groupKey:group.key };
+      editAt(heading, group.label + "流程與詳細分工", target, group.eventId || group.legacyIndex !== undefined ? "編輯流程" : "編輯詳細分工");
+      block.append(heading);
       const rows = element("ul", "execution-rows");
       const assignments = [];
       for (const row of group.rows) {
@@ -194,7 +208,7 @@
         const responsibility = element("div", "execution-responsibility");
         const name = row.team?.name || row.scope;
         if (name) responsibility.append(element("strong", "", name));
-        const useRoster = group.reception && !row.leaderId && !row.memberIds?.length;
+        const useRoster = group.reception && staffRoster.usesTeamRoster(row.work || row);
         const leader = row.leaderId || (useRoster ? row.team?.leaderId : "");
         const assigned = [...new Set(row.memberIds?.length ? row.memberIds : useRoster ? row.team?.memberIds || [] : [])]
           .filter((id) => id !== leader);
@@ -206,20 +220,30 @@
           appendPeople(names, assigned);
           responsibility.append(names);
         }
-        if (!leader && !assigned.length && row.team?.leaderId) {
+        if (!leader && !assigned.length && row.team?.leaderId && staffRoster.usesTeamRoster(row.work || row)) {
           personParagraph(responsibility, "組別負責人 ", row.team.leaderId, "", "muted");
         }
         paragraph(responsibility, row.team?.external, "muted");
         const task = element("div", "execution-task");
         paragraph(task, [row.time, row.phase, row.place].filter(Boolean).join(" · "), "muted");
+        const taskDescription = (target, workRow) => {
+          const guide = personalLinks.guideByTeam.get(workRow.team?.id);
+          if (workRow.work?.id === "group-photo-changeover" && guide) {
+            target.append(link(guide, "查看大合照場地轉換完整分工"));
+          } else target.append(document.createTextNode(workRow.text));
+          if (staffRoster.isPending(workRow.work)) target.append(element("span", "muted execution-context", "工作人員待公布"));
+        };
         if (tasks.length === 1) {
-          paragraph(task, row.text);
-          if (row.target) editAt(task, "詳細工作", row.target);
+          const text = element("p");
+          taskDescription(text, row);
+          task.append(text);
+          if (row.target) editAt(task, "詳細工作", { ...target, rowKey:row.key }, "編輯工作");
         } else {
           const items = element("ul", "execution-items");
-          for (const { text, target } of tasks) {
-            const item = element("li", "", text);
-            if (target) editAt(item, "詳細工作", target);
+          for (const workRow of tasks) {
+            const item = element("li");
+            taskDescription(item, workRow);
+            if (workRow.target) editAt(item, "詳細工作", { ...target, rowKey:workRow.key }, "編輯工作");
             items.append(item);
           }
           task.append(items);
@@ -227,7 +251,7 @@
         li.append(responsibility, task);
         rows.append(li);
       }
-      block.append(rows);
+      if (rows.childElementCount) block.append(rows);
       content.append(block);
     }
     if (!content.childElementCount) paragraph(content, "目前沒有可顯示的詳細分工。", "muted");
@@ -274,41 +298,44 @@
     return [...guides.values()];
   }
 
-  function roleNames(ids) {
-    return ids.length ? ids.map(personName).join("、") : "待公布";
-  }
-
   function appendPeople(parent, ids) {
-    if (!ids.length) parent.append("待公布");
-    ids.forEach((id, index) => {
+    ids.filter((id) => people.has(id)).forEach((id, index) => {
       if (index) parent.append("、");
       parent.append(personNode(id));
     });
   }
 
   function appendRoles(parent, roles) {
-    if (!roles.length) {
-      parent.append(document.createTextNode("待公布"));
-      return;
-    }
+    if (!roles.length) return;
     const tags = element("span", "roster-roles");
-    roles.forEach(([label, ids]) => {
+    roles.forEach(([label, ids, pending]) => {
       const tag = element("span", "roster-role");
       tag.append(element("span", "roster-caption", label), document.createTextNode(" "));
-      appendPeople(tag, ids);
+      if (pending) tag.append("待公布");
+      else appendPeople(tag, ids);
       tags.append(tag);
     });
     parent.append(tags);
+  }
+
+  function rolesForTeam(team) {
+    const work = execution.standalone.filter((row) => row.team?.id === team.id).map((row) => row.work);
+    return staffRoster.teamRoles(team, work);
+  }
+
+  function renderTeamRoster(parent, team, roles) {
+    if (team.external) parent.append(element("span", "roster-role", team.external));
+    appendRoles(parent, roles);
+    if (!roles.length && !team.external && team.status === "pending") parent.append("待公布");
   }
 
   function indexEntry(parent, team, label, roles) {
     const entry = element("p", "index-entry");
     entry.dataset.teamId = team.id;
     if (label) entry.append(element("span", "roster-label", label));
-    if (team.external) entry.append(element("span", "roster-role", team.external));
-    if (roles.length || !team.external) appendRoles(entry, roles);
+    renderTeamRoster(entry, team, roles);
     editAt(entry, team.name + "人員", { area: "team", id: team.id, field: "memberIds" }, "編輯人員");
-    parent.append(entry);
+    if (entry.hasChildNodes()) parent.append(entry);
   }
 
   function renderIndex(guides) {
@@ -326,13 +353,7 @@
       const names = element("dd");
       teams.forEach((team) => {
         const label = teams.length > 1 || team.name !== guide.title ? team.name : "";
-        const distribution = staffRoster.distribution(team, people);
-        if (distribution) {
-          const otherRoles = staffRoster.teamRoles(team, distribution.unassigned);
-          indexEntry(names, team, label, [...distribution.roles, ...otherRoles]);
-        } else {
-          indexEntry(names, team, label, staffRoster.teamRoles(team));
-        }
+        indexEntry(names, team, label, rolesForTeam(team));
       });
       if (guide.managers?.length) {
         guide.managers.forEach(({ role, personId }) => personParagraph(names, role + " ", personId));
@@ -368,12 +389,10 @@
       editAt(title, team.name, { area: "team", id: team.id, field: "name" }, "編輯組別");
       work.append(title);
     }
-    const distribution = staffRoster.distribution(team, people);
-    const roles = staffRoster.teamRoles(team, distribution?.unassigned);
-    if (roles.length || !distribution) {
+    const roles = rolesForTeam(team);
+    if (roles.length || team.external || team.status === "pending" || editSelection) {
       const roster = element("p", "roster");
-      if (team.external) roster.append(element("span", "roster-role", team.external));
-      if (roles.length || !team.external) appendRoles(roster, roles);
+      renderTeamRoster(roster, team, roles);
       editAt(roster, team.name + "人員", { area: "team", id: team.id, field: "memberIds" }, "編輯人員");
       work.append(roster);
     }
@@ -386,14 +405,12 @@
         items: items.flatMap((item, itemIndex) => {
           const text = staffExecution.text(item);
           if (!text || typeof item === "string" && omit.includes(text)) return [];
-          const assignment = distribution?.items.get(text);
           const row = execution.rowsFor(team, period, item, periodIndex, itemIndex);
           const linked = row.scheduleId !== scheduleId ? eventsById.get(row.scheduleId) : null;
           return [{
             ...row, place: typeof item === "string" ? "" : row.place,
-            text: assignment ? assignment.role + "：" + roleNames(assignment.ids) : text,
+            text,
             timing: [row.work.time || linked?.time, row.work.phase].filter(Boolean).join(" · "),
-            assignment,
           }];
         }),
         rank: time ? timeNumber(time) : periodTime(label)
@@ -431,15 +448,12 @@
       const block = element("div", "work-period");
       const tasks = list(items.map(({ text }) => text));
       items.forEach((row, index) => {
-        const { target, assignment } = row;
+        const { target } = row;
         const task = tasks.children[index];
-        if (assignment && personalEnabled) {
-          task.replaceChildren(assignment.role + "：");
-          appendPeople(task, assignment.ids);
-        }
-        if (row.timing || row.place || staffExecution.people(row).length) {
+        const pending = staffRoster.isPending(row.work);
+        if (row.timing || row.place || pending || staffExecution.people(row).length) {
           const context = element("span", "muted execution-context",
-            [row.timing, row.place].filter(Boolean).join(" · "));
+            [row.timing, row.place, pending && "工作人員待公布"].filter(Boolean).join(" · "));
           if (staffExecution.people(row).length) {
             if (context.textContent) context.append(" · ");
             appendPeople(context, staffExecution.people(row));
@@ -610,8 +624,9 @@
     data.cameraPositions.forEach((camera, index) => {
       const code = camera.label || (/^[a-z0-9]{1,3}$/i.test(camera.id) ? camera.id : String(index + 1));
       const row = element("div");
-      const heading = element("dt", "", "機位 " + code + "｜");
-      heading.append(camera.operatorId ? personNode(camera.operatorId) : document.createTextNode(camera.operator));
+      const heading = element("dt", "", "機位 " + code);
+      const operator = camera.operator || (camera.status === "pending" ? "待公布" : "");
+      if (camera.operatorId || operator) heading.append("｜", camera.operatorId ? personNode(camera.operatorId) : operator);
       row.append(heading, element("dd", "", camera.device + "・" + camera.place + "。 " + camera.work));
       editAt(row.firstElementChild, "直播機位 " + code, { area: "camera", id: camera.id });
       cameras.append(row);
@@ -662,15 +677,17 @@
     editAt(photos.firstElementChild, "大合照安排", { area: "photoGroups" });
     const roster = element("p", "roster", location);
     if (photographerId) roster.append(location ? "｜攝影 " : "攝影 ", personNode(photographerId));
-    roster.append(location || photographerId ? "｜主持 " : "主持 ", hostId ? personNode(hostId) : host || "待公布");
+    if (hostId || host) roster.append(location || photographerId ? "｜主持 " : "主持 ", hostId ? personNode(hostId) : host);
     photos.append(roster);
     paragraph(photos, coordination);
+    const assistantGuide = personalLinks.guideByTeam.get(data.photoGroups.assistantTeamId);
+    if (assistantGuide && !steps.length) photos.append(link(assistantGuide, "查看大合照場地轉換完整分工"));
     if (steps.length) photos.append(list(steps, true));
     if (groups?.length) {
       photos.append(element("h5", "", "合照分組順序"), list(groups.map(({ name, note }) =>
         note ? name + "｜" + note : name
       ), true));
-    } else paragraph(photos, message || "合照分組及順序待公布。", "muted");
+    } else paragraph(photos, message || (data.photoGroups.status === "pending" ? "合照安排待公布。" : ""), "muted");
     body.append(photos);
     if (data.photoServices?.length) {
       const services = fold("攝影及背板服務補充說明");
@@ -690,6 +707,18 @@
     if (cleanup.keyTimes.length) body.append(timeRows(cleanup.keyTimes.map(({ label, ...time }, previewIndex) =>
       ({ ...time, title: label, previewIndex })), "cleanup"));
     paragraph(body, storageNote(), "muted");
+    const linkedTimes = new Set(cleanup.keyTimes.map(({ scheduleId }) => "event-" + scheduleId));
+    const guides = new Map(execution.groups.filter(({ key }) => linkedTimes.has(key)).flatMap(({ rows }) =>
+      rows.filter(({ team }) => team && personalLinks.guideByTeam.has(team.id))
+        .map(({ team }) => [personalLinks.guideByTeam.get(team.id), team.name])));
+    if (guides.size) {
+      const shortcuts = element("p", "muted", "相關分工 ");
+      [...guides].forEach(([target, name], index) => {
+        if (index) shortcuts.append("、");
+        shortcuts.append(link(target, name));
+      });
+      body.append(shortcuts);
+    }
     const checks = fold("各場地撤場檢查及物資去向", "cleanup");
     editAt(checks, "撤場與物資去向", { area: "cleanup" });
     cleanup.areas.forEach(({ name, leaderId, items, note }) => {
@@ -723,8 +752,17 @@
       const index = clock === null ? -1 : rows.findIndex(({ time }) => (timeNumber(time) ?? -1) > clock);
       rows.splice(index < 0 ? rows.length : index, 0, event);
     }
-    const detailGroups = execution.groups.filter(({ reception }) => reception)
+    const detailGroups = executionGroupsForView().filter(({ reception }) => reception)
       .map((group) => ({ ...group, rows: group.rows.filter(({ reception }) => reception) }));
+    for (const item of legacy) {
+      const time = eventsById.get(item.scheduleId)?.time || item.time;
+      const clock = timeNumber(time);
+      const index = clock === null ? -1 : detailGroups.findIndex(({ order }) => order?.[2] > clock);
+      detailGroups.splice(index < 0 ? detailGroups.length : index,0,{
+        label:[time,eventLabel(item.title,item.status)].filter(Boolean).join("　"),legacyIndex:item.previewIndex,
+        order:[0,6,clock],rows:item.detail ? [{ text:item.detail,target:true }] : []
+      });
+    }
     if (rows.length || detailGroups.length) {
       const timeline = element("section", "reception-part");
       timeline.append(element("h3", "", "婚宴總流程"));
@@ -777,7 +815,7 @@
           const title = element("dt");
           title.append(element("strong", "", team.name), " ", link("reception-team-" + team.id, "查看指南", "index-link"));
           const members = element("dd");
-          indexEntry(members, team, "", staffRoster.teamRoles(team));
+          indexEntry(members, team, "", rolesForTeam(team));
           row.append(title, members);
           roster.append(row);
         }
@@ -1061,6 +1099,9 @@
       mount(snapshot, true);
       find("main-content").hidden = false;
       status.textContent = select ? "點選時間或編輯按鈕修改內容" : "草稿預覽";
+      if (select) return execution.catalog.map(({ key, eventId, label, rows }) => ({
+        key,eventId,label,rows:rows.map(({ key,text,team,scope,target,linkId }) => ({ key,text,team:team?.name,scope,target,linkId }))
+      }));
     }, navigatePreview);
     return;
   }

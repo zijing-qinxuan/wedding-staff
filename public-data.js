@@ -132,8 +132,8 @@
         editorOrigin = event.origin;
         const select = message.editing === true ? (target) =>
           window.parent.postMessage({ type: "staff-preview-edit", nonce, target }, editorOrigin) : null;
-        onData(message.data, select);
-        window.parent.postMessage({ type: "staff-preview-rendered", nonce }, editorOrigin);
+        const execution = onData(message.data, select);
+        window.parent.postMessage({ type: "staff-preview-rendered", nonce, execution }, editorOrigin);
       } else if (editorOrigin && message.type === "staff-preview-navigate") {
         onNavigate?.(message.section);
       } else if (editorOrigin && message.type === "staff-preview-verify" &&

@@ -337,6 +337,7 @@ function receptionWarnings_(data) {
   const eventById = (id) => events.find((event) => event.id === id);
   const departure = eventById('banquet-advance-departure');
   const rehearsal = eventById('banquet-rehearsal');
+  const cameraDeparture = eventById('ceremony-photo-departure');
   const receptionTeams = new Set((data.reception.groups || []).map(({ id }) => id));
   const limits = new Map();
   const workIndex = new Map([...data.teams, ...(data.reception.groups || [])].flatMap((team) =>
@@ -354,9 +355,10 @@ function receptionWarnings_(data) {
   });
   const minutes = (time) => Array.from((time || '').matchAll(/(\d{1,2})[:：](\d{2})/g), ([, h, m]) => Number(h) * 60 + Number(m));
   for (const id of crew(departure)) limits.set(id, departure.time);
+  for (const id of crew(cameraDeparture)) limits.set(id, cameraDeparture.time);
   const photographer = (data.reception.groups || []).find(({ id, name }) => id === 'banquet-photo-team' || name === '婚宴攝影');
   if (rehearsal && photographer?.leaderId && crew(rehearsal).includes(photographer.leaderId)) {
-    limits.set(photographer.leaderId, rehearsal.time);
+    if (!limits.has(photographer.leaderId)) limits.set(photographer.leaderId, rehearsal.time);
   }
   const alerts = new Set();
   function check(ids, time, source, task, endOnly = false) {

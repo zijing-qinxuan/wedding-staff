@@ -150,6 +150,7 @@ const areas = {
   keyTimes:['重要時間','keyTimes'], privateNotes:['內部備註','privateNotes']
 };
 let model, draft, visibleDraft, session, transaction, seedReview, pendingVerification, lastPublication;
+let executionCatalog = [];
 let dirty = false, busy = false, checking = false, previewOnly = false, selectedSection = 'schedule';
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -253,7 +254,7 @@ function renderPreview() {
   if (!visibleDraft) return;
   if (!session) {
     const url = new URL(model.siteUrl);
-    url.searchParams.set('staff-editor', '4');
+    url.searchParams.set('staff-editor', '5');
     const nonce = crypto.randomUUID();
     url.hash = 'staff-preview=' + nonce;
     const frame = node('iframe');
@@ -278,6 +279,7 @@ window.addEventListener('message', (event) => {
     session.ready = true;
     renderPreview();
   } else if (message.type === 'staff-preview-rendered') {
+    executionCatalog = Array.isArray(message.execution) ? message.execution : [];
     session.received = true;
     clearTimeout(session.timer);
     frameNotice();
@@ -363,7 +365,7 @@ function optionsFor(type, data) {
   if (type === 'team') return [...data.teams, ...(data.reception.groups || [])].map(({ id, name }) => [id, namesIn(name, data)]);
   if (type === 'event') return data.schedule.flatMap(({ events }) => events.map(({ id, time, title }) => [id, time + ' ' + namesIn(title, data)]));
   if (type === 'work') return teamWorkEntries(data).filter(({value}) => value?.id)
-    .map(({team,value}) => [value.id,namesIn(team.name + ' · ' + value.text,data)]);
+    .map(({team,value}) => [value.id,namesIn(team.name + ' · ' + (value.role || value.text),data)]);
   return Object.entries(states);
 }
 function fresh(spec) {
@@ -388,6 +390,7 @@ function appendFields(parent, specs, owner, path, data, preferred) {
   Object.entries(specs).forEach(([key, spec]) => renderField(parent, spec, owner, key, [...path,key], data, preferred));
 }
 function fieldLabel(spec, key) {
+  if (spec.label === '指派狀態' || spec.label === '顯示原始工作於網站及指南') return spec.label;
   return key === 'hidden' ? '顯示於網站' : friendly[key] || spec.label;
 }
 function renderField(parent, spec, owner, key, path, data, preferred) {
@@ -506,8 +509,9 @@ function personLinks(data, person, schema) {
           else if (removesRecord) listRecord.items.splice(listRecord.items.indexOf(listRecord.item),1);
           else {
             delete owner[key];
-            // A camera position can be kept with a pending operator.
-            if (key === 'operatorId' && Object.hasOwn(owner,'device') && !owner.operator) owner.operator = '待公布';
+            if (key === 'leaderId' && (Object.hasOwn(owner,'text') || Object.hasOwn(owner,'role'))) {
+              owner.memberIds ||= [];
+            }
           }
         }
       });
@@ -626,7 +630,7 @@ function renderMembers(parent, spec, owner, key, path, data, preferred, onChange
     if (!selected.length) tags.append(node('p','尚無' + (executionLabel || (key === 'memberIds' ? '組員' : heading))));
     selected.forEach((id) => {
       const person = data.people.find((item) => item.id === id);
-      const tag = button((person?.name || '待公布') + ' ×',() => {
+      const tag = button((person?.name || '未找到的人員') + ' ×',() => {
         owner[key] = selected.filter((value) => value !== id);
         draw();
         onChange();
@@ -876,17 +880,173 @@ function scheduleEvents(data) {
 function executionFields(parent, value, specs, data, onChange = () => {}) {
   const fields = node('div');
   fields.className = 'fields';
-  for (const key of ['leaderId','place','time','phase']) renderField(fields, specs[key], value, key, [key], data);
-  for (const control of fields.querySelectorAll('input, textarea, select')) control.addEventListener('input',onChange);
-  renderMembers(fields, specs.memberIds, value, 'memberIds', ['executionMembers'], data, undefined, onChange, '工作人員');
+  const controls = {};
+  for (const key of ['role','leaderId','status','place','time','phase']) {
+    if (!specs[key]) continue;
+    renderField(fields, specs[key], value, key, [key], data);
+    controls[key] = fields.lastElementChild.querySelector('input, textarea, select');
+    controls[key].addEventListener('input',() => {
+      if (key === 'leaderId' && !value.leaderId && !value.memberIds) value.memberIds = [];
+      refresh();
+    });
+  }
+  const shared = button('改為組別共同工作',() => {
+    delete value.memberIds;
+    refresh();
+  });
+  function updateControls() {
+    const assigned = value.leaderId || value.memberIds?.length;
+    if (assigned && value.status === 'pending' && controls.status) {
+      value.status = 'confirmed';
+      controls.status.value = 'confirmed';
+    }
+    shared.hidden = Boolean(value.role?.trim() || assigned || value.status === 'pending' || !Array.isArray(value.memberIds));
+  }
+  function refresh() {
+    updateControls();
+    onChange();
+  }
+  renderMembers(fields, specs.memberIds, value, 'memberIds', ['executionMembers'], data, undefined, refresh, '工作人員');
+  fields.append(shared);
+  updateControls();
   parent.append(fields);
 }
+function projectedIndex(items, index) {
+  return (items || []).flatMap((item,position) => item?.hidden ? [] : [position])[index];
+}
+
+function workSource(data, target) {
+  if (target.sourceId) return teamWorkEntries(data).find(({value}) => value?.id === target.sourceId);
+  const team = teamCollections(data).flat().find(({id}) => id === target.id);
+  const period = team?.periods[projectedIndex(team.periods,target.periodIndex)];
+  if (!period) return;
+  const index = projectedIndex(period.items,target.itemIndex);
+  if (index !== undefined) return { team,period,index,value:period.items[index] };
+}
+
+function remapDetailKeys(data, mapper, event) {
+  const layouts = event ? [event.detailLayout] : [data.executionLayout, ...scheduleEvents(data).map(({detailLayout}) => detailLayout)];
+  for (const layout of layouts.filter(Boolean)) for (const field of ['order','omitted','detached']) {
+    if (layout[field]) layout[field] = layout[field].map(mapper).filter(Boolean);
+  }
+}
+
+function changeDetailKey(data, oldKey, newKey, event) {
+  remapDetailKeys(data,(key) => key === oldKey ? newKey : key,event);
+}
+
+function pinTeamRow(data, entry) {
+  if (entry.target?.area !== 'team' || entry.target.sourceId) return;
+  const source = workSource(data,entry.target);
+  if (!source) return;
+  const value = typeof source.value === 'string' ? { text:source.value } : source.value;
+  value.id ||= 'item-' + crypto.randomUUID();
+  source.period.items[source.index] = value;
+  const key = 'work:' + value.id;
+  changeDetailKey(data,entry.key,key);
+  entry.key = key;
+  entry.target.sourceId = value.id;
+}
+
+function detailRowTools(row, layout, rows, entry, redraw, pin) {
+  const controls = node('div');
+  controls.className = 'row entry-tools';
+  if (layout.detached?.includes(entry.key)) {
+    controls.append(button('加入詳細分工',() => {
+      layout.detached = layout.detached.filter((key) => key !== entry.key);
+      if (layout.omitted) layout.omitted = layout.omitted.filter((key) => key !== entry.key);
+      redraw(entry.key);
+    },'quiet'));
+    row.append(controls);
+    return;
+  }
+  const text = node('span','顯示於詳細分工');
+  const checkbox = node('input');
+  checkbox.type = 'checkbox';
+  checkbox.checked = !layout.omitted?.includes(entry.key);
+  const label = node('label');
+  label.className = 'toggle';
+  label.append(checkbox,text);
+  const setVisible = (shown) => {
+    pin?.(entry);
+    layout.omitted = (layout.omitted || []).filter((key) => key !== entry.key);
+    if (!shown) layout.omitted.push(entry.key);
+    redraw(entry.key);
+  };
+  checkbox.onchange = () => setVisible(checkbox.checked);
+  row.append(label);
+  const linked = rows.filter(({key}) => !layout.detached?.includes(key));
+  const index = linked.indexOf(entry);
+  for (const [offset, caption] of [[-1,'上移'],[1,'下移']]) {
+    const destination = index + offset;
+    const move = button(caption, () => {
+      pin?.(linked[index]);
+      pin?.(linked[destination]);
+      const a = rows.indexOf(linked[index]);
+      const b = rows.indexOf(linked[destination]);
+      [rows[a],rows[b]] = [rows[b],rows[a]];
+      const keys = rows.map(({key}) => key);
+      layout.order = [...keys,...(layout.order || []).filter((key) => !keys.includes(key))];
+      redraw(entry.key);
+    });
+    move.disabled = destination < 0 || destination >= linked.length;
+    controls.append(move);
+  }
+  controls.append(button('從總流程移除',() => {
+    pin?.(entry);
+    (layout.detached ||= []).push(entry.key);
+    redraw();
+  },'quiet'));
+  row.append(controls);
+}
+
+function renderSpecialSource(parent, data, target, deleteSource) {
+  const schema = model.schema.fields;
+  const [first,second,third,fourth] = target.sourcePath;
+  let record, fields, owner, key, definition;
+  if (target.area === 'management') {
+    record = data.management[projectedIndex(data.management,first)];
+    fields = schema.management.item.fields;
+    owner = record?.duties;
+    key = third;
+    definition = fields.duties.item;
+  } else if (target.area === 'assignments') {
+    record = data.assignments[projectedIndex(data.assignments,first)];
+    fields = schema.assignments.item.fields;
+    owner = record;
+    key = second;
+    definition = fields[key];
+  } else if (target.area === 'cleanup') {
+    record = data.cleanup.areas[projectedIndex(data.cleanup.areas,second)];
+    fields = schema.cleanup.fields.areas.item.fields;
+    owner = record?.items;
+    key = fourth;
+    definition = fields.items.item;
+  } else {
+    owner = data.reception.advanceTasks;
+    key = second;
+    definition = schema.reception.fields.advanceTasks.item;
+  }
+  if (!owner || owner[key] === undefined) return;
+  parent.append(node('p','這項工作沿用原始區域的分工。修改會同步到原始區域及相關個人指南。'));
+  renderField(parent,{ ...definition,label:'原始工作說明' },owner,key,[key],data);
+  if (record) for (const field of ['leaderId','personId','trigger','from','to','hidden']) {
+    if (fields[field]) renderField(parent,fields[field],record,field,[field],data);
+  }
+  parent.append(button('刪除原始工作',async () => {
+    if (!await confirmDelete('原始工作及它在各指南中的顯示')) return;
+    if (target.area === 'assignments') data.assignments.splice(projectedIndex(data.assignments,first),1);
+    else owner.splice(key,1);
+    deleteSource();
+  },'danger quiet'));
+}
+
 function renderEventWork(parent, event, data, target) {
   const specs = model.schema.fields.schedule.item.fields.events.item.fields.work.item.fields;
   const section = node('details');
   section.className = 'editor-section';
   section.open = target.field === 'work';
-  section.append(node('summary','詳細分工'), node('p','可引用組別既有工作，或為這項流程新增獨立工作。'));
+  section.append(node('summary','詳細分工'), node('p','修改原始工作會同步更新組別與個人指南。顯示、順序及總流程摘要只影響這個流程。'));
   const list = node('div');
   list.className = 'entries';
   const notice = node('p');
@@ -901,95 +1061,350 @@ function renderEventWork(parent, event, data, target) {
   const pickTask = node('label');
   pickTask.className = 'field';
   pickTask.append(node('span','選擇組別工作'),tasks);
+  const layout = event.detailLayout || {};
+  const saveLayout = () => { event.detailLayout = layout; };
+  const headingOnly = node('input');
+  headingOnly.type = 'checkbox';
+  headingOnly.checked = Boolean(layout.onlyTitle);
+  headingOnly.onchange = () => { layout.onlyTitle = headingOnly.checked; saveLayout(); };
+  const only = node('label');
+  only.className = 'toggle';
+  only.append(headingOnly,node('span','只顯示活動名稱'));
+  const catalog = copy(executionCatalog.find(({eventId}) => eventId === event.id)?.rows || []);
+  const timelineSummary = catalog.find(({key}) => key === 'timeline-summary');
+  const summary = textEditor('總流程專用摘要',layout.summary ?? timelineSummary?.text ?? '',(value) => {
+    layout.summary = value;
+    saveLayout();
+  },true);
+  section.append(only,summary.field);
+  const rowKey = (item) => item.workId ? 'work:' + item.workId : 'event-work:' + item.id;
+  const entryFor = (item) => ({ key:rowKey(item), linkId:item.workId ? item.id : undefined, eventWorkId:item.id });
+  const rows = catalog.filter(({key,linkId,target}) => key !== 'timeline-summary' && !linkId && !target?.workId);
+  rows.push(...(event.work || []).map(entryFor));
+  const rank = new Map((layout.order || [...(event.work || []).map(rowKey),...catalog.map(({key}) => key)])
+    .map((key,index) => [key,index]));
+  rows.sort((a,b) => (rank.get(a.key) ?? Infinity) - (rank.get(b.key) ?? Infinity) || 0);
 
-  let available = [];
   const append = (item) => {
     (event.work ||= []).push(item);
-    draw(item.id);
+    const entry = entryFor(item);
+    rows.push(entry);
+    draw(entry.key);
   };
+  let available = [];
   const linkTask = button('引用所選工作',() => {
-    const source = available[Number(tasks.value)];
-    if (!source || tasks.value === '') return;
+    const source = tasks.value === '' ? undefined : available[Number(tasks.value)];
+    if (!source) return;
     const value = typeof source.value === 'string' ? { text:source.value } : source.value;
+    const previous = rows.find((entry) => {
+      const match = workSource(data,entry.target || {});
+      return match?.period === source.period && match.index === source.index;
+    });
     value.id ||= fresh(specs.id);
     value.detailManaged = true;
     source.period.items[source.index] = value;
+    if (previous) {
+      rows.splice(rows.indexOf(previous),1);
+      changeDetailKey(data,previous.key,'work:' + value.id);
+    }
+    if (layout.omitted) layout.omitted = layout.omitted.filter((key) => key !== 'work:' + value.id);
     append({ id:fresh(specs.id), workId:value.id });
   });
   function updatePicker() {
-    const used = new Set(scheduleEvents(data).flatMap(({ work }) => (work || []).map(({workId}) => workId).filter(Boolean)));
-    available = teamWorkEntries(data).filter(({ team, value }) => team.id === group.value && !used.has(value?.id));
-    tasks.replaceChildren(new Option('選擇工作',''), ...available.map(({ period, value },index) =>
+    const used = new Set(scheduleEvents(data).flatMap(({work}) => (work || []).map(({workId}) => workId).filter(Boolean)));
+    available = teamWorkEntries(data).filter(({ team,value }) => team.id === group.value && !used.has(value?.id));
+    tasks.replaceChildren(new Option('選擇工作',''),...available.map(({period,value},index) =>
       new Option(namesIn((period.hidden || value?.hidden ? '未公開 · ' : '') + period.label + ' · ' +
-        (typeof value === 'string' ? value : value.text),data),String(index))));
+        (typeof value === 'string' ? value : value.role || value.text),data),String(index))));
     tasks.disabled = !available.length;
     linkTask.disabled = true;
   }
   group.onchange = updatePicker;
   tasks.onchange = () => { linkTask.disabled = tasks.value === ''; };
 
-  function draw(openId) {
-    list.replaceChildren();
-    if (!event.work?.length) list.append(node('p','尚未設定此流程的詳細工作。'));
-    (event.work || []).forEach((item,index) => {
-      const reference = item.workId && teamWorkEntries(data).find(({value}) => value?.id === item.workId);
-      const value = reference ? reference.value : item;
-      const row = node('details');
-      row.open = item.id === openId;
-      const heading = node('summary');
-      const refreshHeading = () => {
-        heading.textContent = (item.hidden ? '已隱藏 · ' : '') + (reference ? namesIn(reference.team.name,data) + ' · ' : '') +
-          (namesIn(value.text,data) || '新工作');
-      };
-      row.append(heading);
-      if (reference) row.append(node('p','修改內容、時間、地點或人員會同步到原組別與個人指南。這裡的顯示設定與刪除只影響詳細分工。'));
-      else {
-        renderField(row,specs.teamId,item,'teamId',['teamId'],data);
-        row.append(node('p', event.reception
-          ? '工作會同步到所選組別及個人指南。留空負責人及工作人員時，依組別名單顯示。'
-          : '發布後會同步出現在相關組別及符合分工的個人指南。'));
+  function discard(entry) {
+    rows.splice(rows.indexOf(entry),1);
+    changeDetailKey(data,entry.key,null,event);
+    draw();
+  }
+
+  function pinRemainingWork(period, excluded) {
+    for (const entry of rows) {
+      if (entry !== excluded && entry.target?.area === 'team' && workSource(data,entry.target)?.period === period) {
+        pinTeamRow(data,entry);
       }
-      const field = textEditor('工作說明',namesIn(value.text,data),(text) => {
-        value.text = text;
-        refreshHeading();
-      },true);
-      row.append(field.field);
-      executionFields(row,value,specs,data);
-      const shown = node('label');
-      shown.className = 'toggle';
-      const visibility = node('input');
-      visibility.type = 'checkbox';
-      visibility.checked = !item.hidden;
-      visibility.onchange = () => { item.hidden = !visibility.checked; refreshHeading(); };
-      shown.append(visibility,node('span',reference ? '顯示於詳細分工' : '顯示於網站'));
-      row.append(shown);
-      const move = node('label');
-      move.className = 'field';
-      const destination = node('select');
-      destination.append(new Option('目前流程',''), ...optionsFor('event',data).filter(([id]) => id !== event.id)
-        .map(([id,label]) => new Option(label,id)));
-      move.append(node('span','更改對應流程'),destination);
-      const moveButton = button('移至所選流程',() => {
-        const next = scheduleEvents(data).find(({id}) => id === destination.value);
-        if (!next) return;
-        (next.work ||= []).push(...event.work.splice(index,1));
-        notice.textContent = '已移至「' + namesIn(next.title,data) + '」。套用後可到該流程繼續編輯。';
-        draw();
-      });
-      moveButton.disabled = true;
-      destination.onchange = () => { moveButton.disabled = !destination.value; };
-      row.append(move,moveButton);
-      entryTools(row,event.work,index,'詳細分工工作',(next) => draw(event.work[next]?.id));
-      refreshHeading();
-      list.append(row);
-    });
+    }
+  }
+
+  function legacySource(row, entry) {
+    const [field,index] = entry.target.sourceField.split(':');
+    const original = field === 'details' ? event.details[Number(index)] : event[field];
+    const edit = textEditor('原始工作說明',namesIn(original,data),(value) => {
+      if (field === 'details') event.details[Number(index)] = value;
+      else event[field] = value;
+      entry.text = value;
+    },true);
+    row.append(node('p','這段原始說明可能由多個組別共用。修改文字會同步更新相關指南。'),edit.field);
+    const migrate = (convert) => {
+      const value = field === 'details' ? event.details[Number(index)] : event[field];
+      const matches = rows.filter(({target}) => target?.sourceField === entry.target.sourceField);
+      if (convert && entry.target.teamId) {
+        const present = new Set(matches.map(({target}) => target.teamId));
+        for (const teamId of event.guideTeamIds || []) if (!present.has(teamId)) {
+          (event.work ||= []).push({ id:fresh(specs.id),text:value,teamId });
+        }
+      }
+      let openKey;
+      for (const match of matches) {
+        const position = rows.indexOf(match);
+        if (!convert) {
+          changeDetailKey(data,match.key,null,event);
+          rows.splice(position,1);
+          continue;
+        }
+        const item = { id:fresh(specs.id),text:value };
+        if (match.target.teamId) item.teamId = match.target.teamId;
+        (event.work ||= []).push(item);
+        const next = entryFor(item);
+        changeDetailKey(data,match.key,next.key,event);
+        rows[position] = next;
+        if (match === entry) openKey = next.key;
+      }
+      if (field === 'details') {
+        event.details.splice(Number(index),1);
+        const remapped = new Map();
+        for (const later of rows.filter(({target}) => target?.sourceField?.startsWith('details:'))) {
+          const number = Number(later.target.sourceField.split(':')[1]);
+          if (number <= Number(index)) continue;
+          const nextField = 'details:' + (number - 1);
+          const key = later.key.replace(/details:[0-9]+$/,nextField);
+          remapped.set(later.key,key);
+          Object.assign(later,{ key });
+          later.target.sourceField = nextField;
+        }
+        remapDetailKeys(data,(key) => remapped.get(key) || key,event);
+      } else if (field === 'summary') event.summary = '';
+      else delete event[field];
+      draw(openKey);
+    };
+    row.append(button('設定組別及人員',() => migrate(true)),
+      button('刪除原始工作',async () => {
+        if (await confirmDelete('原始工作及所有組別的引用')) migrate(false);
+      },'danger quiet'));
+  }
+
+  function draw(openKey) {
+    list.replaceChildren();
+    if (!rows.some(({key}) => !layout.detached?.includes(key))) list.append(node('p','尚未設定此流程的詳細工作。'));
+    const removed = node('details');
+    removed.append(node('summary','已移出總流程'));
+    for (const entry of rows) {
+      const item = event.work?.find(({id}) => id === entry.eventWorkId);
+      const reference = item?.workId ? workSource(data,{sourceId:item.workId})
+        : entry.target?.area === 'team' ? workSource(data,entry.target) : undefined;
+      const row = node('details');
+      row.open = entry.key === openKey;
+      const value = reference ? typeof reference.value === 'string' ? { text:reference.value } : reference.value : item;
+      const caption = (value?.hidden || item?.hidden ? '網站已隱藏 · ' : layout.omitted?.includes(entry.key) ? '總流程已隱藏 · ' : '') +
+        [reference?.team.name || entry.team,namesIn(value?.role || value?.text || entry.text,data) || '新工作／角色'].filter(Boolean).join(' · ');
+      row.append(node('summary',caption));
+      if (value) {
+        row.append(node('p',reference ? '以下欄位修改組別的原始工作，也會更新個人指南。' :
+          '以下欄位修改原始工作，也會更新相關組別及個人指南。'));
+        const useStructured = () => {
+          if (!reference || reference.period.items[reference.index] === value) return;
+          const previous = entry.key;
+          value.id ||= fresh(specs.id);
+          reference.period.items[reference.index] = value;
+          entry.key = 'work:' + value.id;
+          entry.target = { ...entry.target, sourceId:value.id };
+          changeDetailKey(data,previous,entry.key);
+        };
+        if (!reference) renderField(row,specs.teamId,item,'teamId',['teamId'],data);
+        else {
+          const assignment = { teamId:reference.team.id };
+          renderField(row,{ ...specs.teamId,optional:false },assignment,'teamId',['teamId'],data);
+          const control = row.lastElementChild.querySelector('select');
+          control.addEventListener('input',() => {
+            if (assignment.teamId === reference.team.id) return;
+            const destination = teamCollections(data).flat().find(({id}) => id === assignment.teamId);
+            if (!destination) return;
+            useStructured();
+            pinRemainingWork(reference.period,entry);
+            reference.period.items.splice(reference.index,1);
+            const period = destination.periods.find((period) => Boolean(period.hidden) === Boolean(reference.period.hidden) &&
+              period.scheduleId === reference.period.scheduleId && period.label === reference.period.label);
+            if (period) period.items.push(value);
+            else destination.periods.push({ label:reference.period.label,
+              ...(reference.period.hidden ? { hidden:true } : {}),
+              ...(reference.period.scheduleId ? { scheduleId:reference.period.scheduleId } : {}),items:[value] });
+            draw(entry.key);
+          });
+        }
+        const field = textEditor('工作說明',namesIn(value.text,data),(text) => {
+          value.text = text;
+          useStructured();
+        },true);
+        row.append(field.field);
+        const assignment = node('details');
+        assignment.append(node('summary','角色、分工、時間及地點'));
+        assignment.open = row.open;
+        executionFields(assignment,value,specs,data,useStructured);
+        row.append(assignment);
+        renderField(row,{...specs.hidden,label:'顯示原始工作於網站及指南'},value,'hidden',['hidden'],data);
+        row.lastElementChild.addEventListener('input',useStructured);
+        if (item?.hidden && reference) {
+          row.append(button('恢復舊有總流程連結',() => { delete item.hidden; draw(entry.key); }));
+        }
+        if (item || reference) {
+          const move = node('label');
+          move.className = 'field';
+          const destination = node('select');
+          destination.append(new Option('目前流程',''),...optionsFor('event',data).filter(([id]) => id !== event.id)
+            .map(([id,label]) => new Option(label,id)));
+          move.append(node('span','更改對應流程'),destination);
+          const moveButton = button('移至所選流程',() => {
+            const next = scheduleEvents(data).find(({id}) => id === destination.value);
+            if (!next) return;
+            if (item) {
+              (next.work ||= []).push(item);
+              event.work.splice(event.work.indexOf(item),1);
+            } else {
+              useStructured();
+              value.detailManaged = true;
+              (next.work ||= []).push({ id:fresh(specs.id),workId:value.id });
+            }
+            notice.textContent = '已移至「' + namesIn(next.title,data) + '」。套用後可到該流程繼續編輯。';
+            discard(entry);
+          });
+          moveButton.disabled = true;
+          destination.onchange = () => { moveButton.disabled = !destination.value; };
+          row.append(move,moveButton);
+        }
+        row.append(button('刪除原始工作',async () => {
+          if (!await confirmDelete('原始工作及所有指南與總流程的引用')) return;
+          if (reference) {
+            pinRemainingWork(reference.period,entry);
+            reference.period.items.splice(reference.index,1);
+            if (value.id) for (const current of scheduleEvents(data)) {
+              if (current.work) current.work = current.work.filter(({workId}) => workId !== value.id);
+            }
+          } else event.work.splice(event.work.indexOf(item),1);
+          discard(entry);
+        },'danger quiet'));
+      } else if (entry.target?.sourceField) legacySource(row,entry);
+      detailRowTools(row,layout,rows,entry,(key) => { saveLayout(); draw(key); },(entry) => pinTeamRow(data,entry));
+      (layout.detached?.includes(entry.key) ? removed : list).append(row);
+    }
+    if (removed.childElementCount > 1) list.append(removed);
     updatePicker();
   }
   const add = node('details');
   add.append(node('summary','引用組別既有工作'),pickGroup,pickTask,linkTask);
-  section.append(list,notice,button('新增獨立工作',() => append({ id:fresh(specs.id), text:'' })),add);
+  section.append(list,notice,button('新增獨立工作／角色',() => append({ id:fresh(specs.id),text:'' })),add);
   parent.append(section);
-  draw(target.workId);
+  draw(target.rowKey || rows.find(({eventWorkId}) => eventWorkId === target.workId)?.key);
+  if (target.rowKey) transaction.focus = list.querySelector('details[open] textarea');
+  if (target.rowKey === 'timeline-summary') transaction.focus = summary.control;
+}
+
+function editExecutionGroup(group, rowKey) {
+  if (!group) return;
+  edit(group.label + '詳細分工',(parent,data) => {
+    const rows = copy(group.rows);
+    const layout = data.executionLayout || {};
+    function removeEntry(entry) {
+      const parts = entry.key.split(':');
+      const last = Number(parts.pop());
+      const prefix = parts.join(':') + ':';
+      const shift = (key) => {
+        if (key === entry.key) return null;
+        if (!entry.target.sourcePath || !key.startsWith(prefix)) return key;
+        const index = Number(key.slice(prefix.length));
+        return index > last ? prefix + (index - 1) : key;
+      };
+      remapDetailKeys(data,shift);
+      rows.splice(rows.indexOf(entry),1);
+      for (const other of rows) {
+        const key = shift(other.key);
+        if (key === other.key) continue;
+        other.key = key;
+        const path = other.target.sourcePath;
+        path[path.findLastIndex((part) => typeof part === 'number')]--;
+      }
+      draw();
+    }
+    const draw = (openKey) => {
+      parent.replaceChildren(node('p','調整此處的順序及顯示只影響總流程。'));
+      for (const entry of rows) {
+        const row = node('details');
+        row.open = entry.key === openKey;
+        row.append(node('summary',[entry.team || entry.scope,namesIn(entry.text,data)].filter(Boolean).join(' · ')));
+        if (entry.target?.sourcePath) renderSpecialSource(row,data,entry.target,() => removeEntry(entry));
+        else if (entry.target) {
+          const source = workSource(data,entry.target);
+          if (source) {
+            const specs = model.schema.fields.teams.item.fields.periods.item.fields.items.item.fields;
+            const value = typeof source.value === 'string' ? { text:source.value } : source.value;
+            const update = () => {
+              value.id ||= fresh(specs.id);
+              source.period.items[source.index] = value;
+              const key = 'work:' + value.id;
+              changeDetailKey(data,entry.key,key);
+              entry.target = { ...entry.target,sourceId:value.id };
+              entry.key = key;
+              entry.text = value.role || value.text;
+            };
+            row.append(textEditor('原始工作說明',namesIn(value.text,data),(text) => { value.text = text; update(); },true).field);
+            executionFields(row,value,specs,data,update);
+            renderField(row,{...specs.hidden,label:'顯示原始工作於網站及指南'},value,'hidden',['hidden'],data);
+            row.lastElementChild.addEventListener('input',update);
+            row.append(button('刪除原始工作',async () => {
+              if (!await confirmDelete('組別原始工作及它在各指南中的顯示')) return;
+              for (const other of rows) {
+                if (other !== entry && other.target?.area === 'team' && workSource(data,other.target)?.period === source.period) {
+                  pinTeamRow(data,other);
+                }
+              }
+              source.period.items.splice(source.index,1);
+              removeEntry(entry);
+            },'danger quiet'));
+          }
+        }
+        detailRowTools(row,layout,rows,entry,(key) => { data.executionLayout = layout; draw(key); },(entry) => pinTeamRow(data,entry));
+        parent.append(row);
+      }
+    };
+    draw(rowKey);
+  });
+}
+
+function editLegacyReception(index) {
+  const raw = projectedIndex(draft.reception.times,index);
+  const original = draft.reception.times[raw];
+  if (!original) return;
+  const spec = model.schema.fields.schedule.item.fields.events.item;
+  edit('編輯 ' + namesIn(original.label,draft),(parent,data) => {
+    const { scheduleId,label,time,status,detail } = data.reception.times[raw];
+    const record = {
+      id:fresh(spec.fields.id), time:scheduleEvents(data).find(({id}) => id === scheduleId)?.time || time,
+      title:label, status:status || 'confirmed', reception:true, overviewHidden:true,
+      summary:detail || '', ...(detail ? { detailLayout:{ summary:detail } } : {})
+    };
+    const initial = copy(record);
+    for (const key of ['time','title','status','hidden']) renderField(parent,spec.fields[key],record,key,[key],data);
+    renderEventWork(parent,record,data,{ field:'work' });
+    transaction.pending = () => !same(initial,record);
+    transaction.prepare = (candidate) => {
+      if (same(initial,record)) return;
+      const day = candidate.schedule.find(({id}) => id === 'wedding-day') || candidate.schedule[0];
+      if (!day) throw new Error('請先新增婚禮日期。');
+      day.events.push(copy(record));
+      Object.assign(candidate.reception.times[raw],{
+        scheduleId:record.id,label:record.title,time:record.time,status:record.status,hidden:Boolean(record.hidden)
+      });
+    };
+  });
 }
 
 function removeDeletedWorkLinks(data, previous) {
@@ -1032,7 +1447,7 @@ function renderTeamWork(parent, team, data, preferred) {
           details.open = row.open && task === openTask;
           const summary = node('summary');
           const taskTitle = () => {
-            summary.textContent = (value.hidden ? '已隱藏 · ' : '') + (namesIn(value.text,data) || '新工作');
+            summary.textContent = (value.hidden ? '已隱藏 · ' : '') + (namesIn(value.role || value.text,data) || '新工作／角色');
           };
           const field = textEditor('工作說明',namesIn(value.text,data),(text) => {
             value.text = text;
@@ -1048,11 +1463,13 @@ function renderTeamWork(parent, team, data, preferred) {
           label.append(visible,node('span','顯示於網站'));
           details.append(summary,field.field,label);
           const options = node('details');
-          options.append(node('summary','分工、時間及地點'));
+          options.append(node('summary','角色、分工、時間及地點'));
+          options.open = details.open;
           const fields = model.schema.fields.teams.item.fields.periods.item.fields.items.item.fields;
           if (fields.place) executionFields(options,value,fields,data,() => {
             value.id ||= fresh(fields.id);
             period.items[task] = value;
+            taskTitle();
           });
           details.append(options);
           taskTitle();
@@ -1087,7 +1504,7 @@ function renderTeamWork(parent, team, data, preferred) {
       show.append(showPeriod,node('span','整個時段顯示於網站'));
       options.append(linkField,show);
       entryTools(options,team.periods,index,'這個工作時段',draw);
-      preview.append(when.field,list,button('新增工作',() => {
+      preview.append(when.field,list,button('新增工作／角色',() => {
         const id = model.schema.fields.teams.item.fields.periods.item.fields.items.item.fields.id;
         period.items.push(id ? { id:fresh(id), text:'' } : { text:'' });
         renderTasks(period.items.length - 1);
@@ -1275,10 +1692,11 @@ function editRecord(area, id, field, target = {}, create = false) {
   const eventDay = original && area === 'event' ? draft.schedule.find((day) => day.events.includes(original)) : weddingDay;
   let preferred = field ? [field] : undefined;
   if (area === 'event' && field === 'details' && Number.isInteger(target.index)) preferred = [field,target.index];
-  if (area === 'team' && Number.isInteger(target.periodIndex)) {
-    const period = original.periods.filter((item) => !item.hidden)[target.periodIndex];
+  if (area === 'team' && (target.sourceId || Number.isInteger(target.periodIndex))) {
+    const source = workSource(draft,target);
+    const period = source?.period || original.periods.filter((item) => !item.hidden)[target.periodIndex];
     if (period) {
-      const sourceIndex = period.items.flatMap((item,index) => item?.hidden ? [] : [index])[target.itemIndex] ?? -1;
+      const sourceIndex = source?.index ?? -1;
       preferred = sourceIndex >= 0 ? ['periods',original.periods.indexOf(period),'items',sourceIndex,'text']
         : ['periods',original.periods.indexOf(period),'label'];
     }
@@ -1292,15 +1710,18 @@ function editRecord(area, id, field, target = {}, create = false) {
       record.reception = true;
       record.overviewHidden = true;
     }
-    const extras = area === 'event' ? ['overviewHidden','guideTeamIds','featured','details','note'] : [];
+    const extras = area === 'event' ? [
+      'status','overviewTitle','overviewHidden','reception','hidden','guideTeamIds','featured','summary','details','note'
+    ] : [];
     if (area === 'team') renderTeamForm(parent,record,data,preferred);
     else Object.entries(spec.fields).filter(([key]) => key !== 'work' && !extras.includes(key))
       .forEach(([key, definition]) => renderField(parent, definition, record, key, [key], data, preferred));
     if (area === 'event' && spec.fields.work) renderEventWork(parent,record,data,target);
     if (extras.length) {
       const options = node('details');
-      options.append(node('summary','補充說明及顯示設定'));
+      options.append(node('summary','共用工作說明及顯示設定'));
       options.open = extras.includes(preferred?.[0]);
+      options.append(node('p','共用工作說明會沿用至下方指定的組別。若只改總流程摘要，請使用「詳細分工」內的總流程專用摘要。'));
       extras.forEach((key) => renderField(options, spec.fields[key], record, key, [key], data, preferred));
       parent.append(options);
     }
@@ -1369,6 +1790,10 @@ function selectContent(target) {
   if (!target || typeof target.area !== 'string') return;
   if (['team','event','camera'].includes(target.area)) {
     if (typeof target.id === 'string') editRecord(target.area, target.id, target.field, target);
+  } else if (target.area === 'execution') {
+    editExecutionGroup(executionCatalog.find(({key}) => key === target.groupKey),target.rowKey);
+  } else if (target.area === 'legacyReception') {
+    editLegacyReception(target.index);
   } else if (target.area === 'ushers') {
     showRecords('team', draft.teams.filter(({ id }) => ['hall-a-ushers','hall-b-ushers','downstairs-ushers'].includes(id)), '各區招待');
   } else if (Object.hasOwn(areas,target.area) && target.area !== 'privateNotes') editArea(target.area, target.field, target);
@@ -1399,7 +1824,7 @@ function showScheduleList() {
     const group = node('details');
     group.append(node('summary', day.date + '｜' + day.title), button('新增流程項目', () =>
       editRecord('event', null, 'time', { dayId:day.id }, true)));
-    optionsList(group, day.events, ({ id }) => editRecord('event', id, 'time', { dayId:day.id }),
+    optionsList(group, day.events, ({ id }) => editRecord('event', id, 'work', { dayId:day.id, field:'work' }),
       (event) => (event.hidden || event.overviewHidden ? '已隱藏｜' : '') + event.time + '　' + namesIn(event.title,draft));
     group.open = !day.hidden;
     body.append(group);
@@ -1655,6 +2080,26 @@ function reviewChanges(before, after, schema) {
   let privateChanged = false;
   const add = (title, before, after) => entries.push({ title, before, after });
   function walk(a,b,spec,path,key) {
+    if (key === 'detailLayout' || key === 'executionLayout') {
+      const title = [...path,'詳細分工'].join('／');
+      if (Boolean(a?.onlyTitle) !== Boolean(b?.onlyTitle)) {
+        add(title + '／顯示方式',a?.onlyTitle ? '只顯示活動名稱' : '顯示工作',b?.onlyTitle ? '只顯示活動名稱' : '顯示工作');
+      }
+      if ((a?.summary ?? null) !== (b?.summary ?? null)) {
+        const describe = (item,draft) => item?.summary === undefined ? '沿用原有摘要' : namesIn(item.summary,draft) || '無摘要';
+        add(title + '／總流程專用摘要',describe(a,before),describe(b,after));
+      }
+      for (const [field,label] of [['order','工作順序'],['omitted','隱藏的工作'],['detached','已移出總流程的工作']]) {
+        if (same(a?.[field] || [],b?.[field] || [])) continue;
+        const describe = (ids) => {
+          if (!ids?.length) return field === 'order' ? '依原有順序' : '無';
+          return ids.map((key) => executionCatalog.flatMap(({rows}) => rows).find((row) => row.key === key)?.text || '其他工作')
+            .join(field === 'order' ? ' → ' : '、');
+        };
+        add(title + '／' + label,describe(a?.[field]),describe(b?.[field]));
+      }
+      return;
+    }
     if (spec.managed) return;
     if (spec.private) { privateChanged ||= !same(a,b); return; }
     if (spec.type === 'id') return;

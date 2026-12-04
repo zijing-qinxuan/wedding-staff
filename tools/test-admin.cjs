@@ -3,7 +3,7 @@ const test = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const baseline = require("../data.js");
+const baseline = require("./_fixtures/staff-legacy.cjs");
 const staffRoster = require("../staff-roster.js");
 const staffPersonalGuide = require("../staff-personal-guide.js");
 const staffExecution = require("../staff-execution.js");
@@ -145,6 +145,58 @@ test("execution references share canonical group work across overview, detailed 
   canonical.hidden = true;
   const hiddenSource = api.publicStaff_(edited);
   assert.doesNotMatch(JSON.stringify(hiddenSource),/修改同一筆工作|reference-test/);
+});
+
+test("timeline layout changes survive publication without changing the original assignments", () => {
+  const server = simulate();
+  const draft = newDraft();
+  const events = draft.schedule[0].events;
+  const makeup = events.find(({ id }) => id === "makeup");
+  const team = draft.teams.find(({ id }) => id === "bridal-aid");
+  makeup.guideTeamIds = [team.id];
+  makeup.summary = "組別仍需協助測試妝髮。";
+  const period = team.periods[0];
+  period.items.push({ id:"linked-makeup-test",text:"到指定位置協助",leaderId:"hui-lin-bridal",detailManaged:true });
+  makeup.work = [
+    { id:"makeup-reference-test",workId:"linked-makeup-test" },
+    { id:"alternate-action",text:"確認備用物品",teamId:team.id,leaderId:"hui-lin-bridal" },
+    { id:"hidden-makeup-test",text:"僅管理者看見",hidden:true }
+  ];
+  const banquet = events.find(({ id }) => id === "reception-start");
+  banquet.reception = true;
+  delete banquet.work;
+  banquet.summary = "";
+  const baseline = server.rpc("initialize",{ revision:0,data:draft });
+  const official = server.rpc("publish",{ revision:baseline.revision });
+  const original = server.json().data;
+  makeup.detailLayout = {
+    summary:"總流程獨立提醒",
+    detached:["guide:bridal-aid:summary"],
+    omitted:["work:linked-makeup-test"],
+    order:["event-work:alternate-action","timeline-summary","event-work:hidden-makeup-test"]
+  };
+  const saved = server.rpc("save",{ revision:official.revision,data:draft });
+  assert.deepEqual(server.json().data,original);
+  const loaded = server.rpc("load");
+  const preview = server.rpc("preview",{ data:loaded.draft });
+  const plan = staffExecution.collect(preview,staffPersonalGuide);
+  const board = plan.groups.find(({ eventId }) => eventId === makeup.id);
+  assert.deepEqual(board.rows.map(({ text }) => text),["確認備用物品","總流程獨立提醒"]);
+  assert(plan.catalog.find(({ eventId }) => eventId === makeup.id).rows.some(({ text }) => text === makeup.summary));
+  const personal = staffPersonalGuide.build(preview,"hui-lin-bridal",{ execution:plan }).tasks.map(({ text }) => text);
+  assert(personal.includes(makeup.summary));
+  assert(personal.includes("到指定位置協助"));
+  assert(!personal.includes("總流程獨立提醒"));
+  assert.deepEqual(plan.groups.find(({ eventId }) => eventId === banquet.id).rows,[]);
+  assert.doesNotMatch(JSON.stringify(preview),/hidden-makeup-test|僅管理者看見/);
+  server.rpc("publish",{ revision:saved.revision });
+  assert.deepEqual(server.json().data,preview);
+  assert(server.rpc("load").history.some(({ version }) => version === official.published.version));
+  makeup.detailLayout.onlyTitle = true;
+  const titleOnly = api.publicStaff_(draft);
+  assert.deepEqual(staffExecution.collect(titleOnly,staffPersonalGuide).groups.find(({eventId}) => eventId === makeup.id).rows,[]);
+  assert.doesNotMatch(JSON.stringify(titleOnly),/總流程獨立提醒/);
+  assert.match(JSON.stringify(titleOnly),/組別仍需協助測試妝髮/);
 });
 
 test("execution schema rejects dangling links, duplicate references and conflicting copies", () => {
@@ -334,27 +386,25 @@ test("published association data stays intact and the roster only suppresses dup
   assert.deepEqual(staffRoster.teamRoles({ memberIds: [member] }), [["組員", [member]]]);
 });
 
-test("distribution rows use published work items and updated people rather than fixed names or member order", () => {
+test("named work assignments apply to any team and do not invent roster entries", () => {
   const draft = newDraft();
-  const badges = draft.teams.find(({ id }) => id === "badges");
-  const [flower, secondFlower, badge] = badges.memberIds;
-  draft.people.find(({ id }) => id === badge).name = "改名測試";
-  badges.memberIds.reverse();
-  const published = api.publicStaff_(draft);
-  const people = new Map(published.people.map(({ id, name }) => [id, name]));
-  const team = published.teams.find(({ id }) => id === "badges");
-  const roles = staffRoster.distribution(team, people);
-  assert.deepEqual(roles.roles, [["胸花發放", [flower, secondFlower]], ["工作人員胸章發放", [badge]]]);
-  assert.equal(people.get(roles.roles[1][1][0]), "改名測試");
-  const changed = staffRoster.distribution({
-    ...team,
-    periods: [{ items: [
-      "胸花發放：" + people.get(badge) + "、" + people.get(badge),
-      "工作人員胸章發放：" + people.get(badge) + "、名單外測試人員"
-    ] }]
-  }, people);
-  assert.deepEqual(changed.roles, [["胸花發放", [badge]], ["工作人員胸章發放", [badge]]]);
-  assert.deepEqual(changed.unassigned, [secondFlower, flower]);
+  const team = draft.teams.find(({ id }) => id === "badges");
+  team.periods[0].items = [
+    { id:"assigned-flowers",role:"胸花發放",memberIds:["groom"],status:"pending" },
+    { id:"confirmed-badges",role:"胸章發放",leaderId:"groom" },
+    { id:"empty-shift",role:"空白角色",memberIds:[] },
+    { id:"pending-shift",role:"待排班角色",status:"pending" },
+    { id:"hidden-shift",role:"隱藏角色",status:"pending",hidden:true }
+  ];
+  team.memberIds = ["groom"];
+  delete team.leaderId;
+  const view = api.publicStaff_(draft);
+  const period = view.teams.find(({ id }) => id === team.id).periods[0];
+  assert.equal(period.items[0].status,"confirmed");
+  assert.deepEqual(staffRoster.teamRoles({ ...team, id:"another-team", periods:[period] }), [
+    ["胸花發放",["groom"],false],["胸章發放",["groom"],false],["待排班角色",[],true]
+  ]);
+  assert.deepEqual(staffRoster.teamRoles({ ...team, periods:[], memberIds:[] }),[]);
 });
 
 test("live preview verifies the parent, locks its origin, and only enables editing on request", () => {
@@ -740,4 +790,74 @@ test("reception timing and roles remain editable, hide independently, and keep p
   assert(!noBanquet.reception);
   assert(!noBanquet.schedule.flatMap(({events}) => events).some(({reception}) => reception));
   assert(noBanquet.schedule.flatMap(({events}) => events).some(({id}) => id === "backdrop-deadline"));
+});
+
+test("role lifecycle preserves empty and explicit pending assignments through saving, preview, reload and publishing", () => {
+  const server = simulate();
+  const draft = newDraft();
+  const ushers = draft.teams.find(({ id }) => id === "hall-a-ushers");
+  const work = { id:"added-personal-role",role:"測試新角色",leaderId:"chen-zhen",status:"pending" };
+  const workList = ushers.periods[0].items;
+  workList.push(work,{ id:"intentional-pending",role:"未確認角色",status:"pending" });
+  const eveningTeam = { id:"role-test-team",name:"婚宴分工測試",memberIds:["pin-yuan-fixture"],status:"confirmed",periods:[] };
+  draft.people.push({ id:"pin-yuan-fixture",name:"測試人員" });
+  draft.reception.groups = [eveningTeam];
+  const event = draft.schedule[0].events.find(({ id }) => id === "reception-start");
+  event.reception = true;
+  event.work = [
+    { id:"banquet-role",role:"進場分工",teamId:eveningTeam.id,leaderId:"pin-yuan-fixture" },
+    { id:"banquet-empty",role:"無人員分工",teamId:eveningTeam.id,memberIds:[] },
+    { id:"test-role-reference",workId:work.id }
+  ];
+  const personal = (data,id) => {
+    const execution = staffExecution.collect(data,staffPersonalGuide);
+    return staffPersonalGuide.build(data,id,{ execution }).tasks;
+  };
+  const initialized = server.rpc("initialize",{ revision:0,data:draft });
+  const preview = server.rpc("preview",{ data:initialized.draft });
+  const projectedUshers = preview.teams.find(({ id }) => id === ushers.id);
+  assert(staffRoster.teamRoles(projectedUshers).some(([role,ids]) => role === "測試新角色" && ids.includes("chen-zhen")));
+  assert.match(JSON.stringify(personal(preview,"chen-zhen")),/測試新角色/);
+  assert.match(JSON.stringify(personal(preview,"pin-yuan-fixture")),/進場分工/);
+  assert.doesNotMatch(JSON.stringify(personal(preview,"pin-yuan-fixture")),/無人員分工/);
+  const published = server.rpc("publish",{ revision:initialized.revision });
+  assert.deepEqual(preview,server.json().data);
+  assert.equal(published.draft.teams.find(({id})=>id===ushers.id).periods[0].items.find(({id})=>id===work.id).status,"confirmed");
+
+  const changed = published.draft;
+  const items = changed.teams.find(({ id }) => id === ushers.id).periods[0].items;
+  const assigned = items.find(({ id }) => id === work.id);
+  delete assigned.leaderId;
+  assigned.memberIds = [];
+  const noAssignee = server.rpc("preview",{ data:changed });
+  assert(!staffRoster.teamRoles(noAssignee.teams.find(({ id }) => id === ushers.id)).some(([role]) => role === work.role));
+  assert.doesNotMatch(JSON.stringify(personal(noAssignee,"chen-zhen")),/測試新角色/);
+  assert(staffRoster.teamRoles(noAssignee.teams.find(({ id }) => id === ushers.id)).some(([role,,pending])=>role==="未確認角色"&&pending));
+
+  assigned.hidden = true;
+  changed.schedule[0].events.find(({ id }) => id === event.id).work.find(({ id }) => id === "banquet-role").hidden = true;
+  const saved = server.rpc("save",{ revision:published.revision,data:changed });
+  const loaded = server.rpc("load");
+  assert.equal(loaded.revision,saved.revision);
+  assert.equal(loaded.draft.teams.find(({ id }) => id === ushers.id).periods[0].items.find(({ id }) => id === work.id).hidden,true);
+  const hidden = server.rpc("preview",{ data:loaded.draft });
+  assert.doesNotMatch(JSON.stringify(hidden),/測試新角色|進場分工|test-role-reference/);
+  assert.match(JSON.stringify(server.json().data),/測試新角色/);
+  const republished = server.rpc("publish",{ revision:saved.revision });
+  assert.deepEqual(server.json().data,hidden);
+
+  const node = () => ({ addEventListener() {} });
+  const editor = read("apps-script/admin/Editor.html").split("<script>")[1].split("</script>")[0].replace(/\nreload\(\);\s*$/,"");
+  const removeDeletedWorkLinks = vm.runInNewContext(editor + "\nremoveDeletedWorkLinks",{
+    document:{ getElementById:node },window:{ addEventListener(){} }
+  });
+  const deleted = clone(republished.draft);
+  const period = deleted.teams.find(({ id }) => id === ushers.id).periods[0];
+  period.items = period.items.filter(({ id }) => id !== work.id);
+  removeDeletedWorkLinks(deleted,republished.draft);
+  const savedDeletion = server.rpc("save",{ revision:republished.revision,data:deleted });
+  server.rpc("publish",{ revision:savedDeletion.revision });
+  assert.doesNotMatch(JSON.stringify(server.rpc("load").draft),/added-personal-role|test-role-reference/);
+  assert.doesNotMatch(JSON.stringify(server.json().data),/測試新角色/);
+  assert.match(JSON.stringify(server.json().data),/未確認角色/);
 });
