@@ -941,6 +941,8 @@ test("setup image presets only augment the matching morning periods and stay iso
   const compare = clone(draft);
   for (const id of ["photo-table","dessert"]) delete compare.teams.find((team) => team.id === id).periods[0].referenceImages;
   assert.deepEqual(compare,release.draft);
+  loaded(draft,"photo-table")[0].id = "existing-photo-image";
+  loaded(draft,"photo-table")[0].url = "https://example.test/wedding-staff/images/photo-table.webp?utm_source=chatgpt.com";
   loaded(draft,"photo-table")[0].title = "自訂相片桌說明";
   assert(apply(draft).every((line) => line.includes("已有")));
   assert.equal(loaded(draft,"photo-table").length,1);
