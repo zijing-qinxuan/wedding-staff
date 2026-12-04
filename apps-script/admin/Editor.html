@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <base target="_top">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@500;600&amp;display=swap">
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@500;600&amp;display=swap">
 <style>
   :root { color-scheme:light; --paper:#fffcf7; --bg:#f8f5ee; --ink:#39352f; --gold:#765a36; --line:#ded5c5; --error:#8c352c; --muted:#665e52; --serif:"Noto Serif TC","Songti TC","PMingLiU",serif; }
   * { box-sizing:border-box; }
@@ -83,7 +83,8 @@
     iframe { height:calc(100dvh - 196px); }
     .nav { gap:.15rem; } .nav button { padding-inline:.3rem; font-size:.8125rem; }
     .dialog-head,.dialog-body,.dialog-foot { padding:.55rem .7rem; }
-    #panel { width:calc(100% - .65rem); height:calc(100dvh - .65rem); max-height:calc(100dvh - .65rem); }
+    .dialog-foot { padding-block-end:max(.55rem, env(safe-area-inset-bottom)); }
+    #panel { width:calc(100% - .65rem); height:calc(var(--edit-viewport,100dvh) - .65rem); max-height:calc(var(--edit-viewport,100dvh) - .65rem); }
   }
 </style>
 </head>
@@ -189,6 +190,9 @@ function updateState() {
   get('save').disabled = busy || checking || !dirty;
   get('publish').disabled = busy || checking || !dirty && published?.version === model.revision;
   get('advanced').disabled = busy || checking;
+  get('library').disabled = busy || checking;
+  get('people').disabled = busy || checking;
+  get('preview').disabled = busy || checking;
   get('verify-again').hidden = response !== false;
   get('verify-again').disabled = busy || checking;
 }
@@ -255,7 +259,7 @@ function renderPreview() {
   if (!visibleDraft) return;
   if (!session) {
     const url = new URL(model.siteUrl);
-    url.searchParams.set('staff-editor', '8');
+    url.searchParams.set('staff-editor', '9');
     const nonce = crypto.randomUUID();
     url.hash = 'staff-preview=' + nonce;
     const frame = node('iframe');
@@ -301,8 +305,10 @@ function setPreviewMode(only) {
 get('preview').onclick = () => { if (!busy && !checking) setPreviewMode(!previewOnly); };
 
 async function applyState(result) {
-  model = { ...model, ...result };
-  draft = result.draft;
+  const wasEditing = Boolean(draft);
+  const { preview, draft: nextDraft, ...metadata } = result;
+  model = { ...model, ...metadata };
+  draft = nextDraft;
   dirty = false;
   get('setup').hidden = Boolean(draft);
   get('tools').hidden = !draft;
@@ -312,8 +318,11 @@ async function applyState(result) {
   if (!draft) return;
   get('manager').hidden = false;
   try {
-    visibleDraft = await rpc('preview', { data:draft });
-    renderPreview();
+    const nextPreview = preview || await rpc('preview', { data:draft });
+    if (!session || wasEditing !== Boolean(draft) || !same(visibleDraft,nextPreview)) {
+      visibleDraft = nextPreview;
+      renderPreview();
+    }
     return visibleDraft;
   } catch (error) {
     frameNotice('無法更新預覽。' + (error.message || error));
@@ -346,6 +355,13 @@ function panel(title) {
   get('panel-body').scrollTop = 0;
   return get('panel-body');
 }
+
+// iOS can resize the visible viewport without resizing the layout viewport.
+function updateEditViewport() {
+  if (window.visualViewport) document.documentElement.style.setProperty('--edit-viewport',window.visualViewport.height + 'px');
+}
+window.visualViewport?.addEventListener('resize',updateEditViewport);
+updateEditViewport();
 async function closePanel() {
   if (checking || transaction?.modified() && !await confirmAction('捨棄這個視窗中尚未套用的修改？')) return;
   dismissPanel();
@@ -397,6 +413,7 @@ function appendFields(parent, specs, owner, path, data, preferred) {
   Object.entries(specs).forEach(([key, spec]) => renderField(parent, spec, owner, key, [...path,key], data, preferred));
 }
 function fieldLabel(spec, key) {
+  if (spec.label === '工作補充說明') return spec.label;
   if (spec.label === '指派狀態' || spec.label === '顯示原始工作於網站及指南') return spec.label;
   if (key === 'memberIds' && spec.label !== '組員') return spec.label;
   return key === 'hidden' ? '顯示於網站' : friendly[key] || spec.label;
@@ -808,12 +825,13 @@ async function confirmDelete(title) {
   return await confirmAction('要刪除「' + title + '」嗎？') &&
     await confirmAction('請再次確認刪除「' + title + '」。');
 }
-function entryTools(container, array, index, title, redraw) {
+function entryTools(container, array, index, title, redraw, beforeChange) {
   const controls = node('div');
   controls.className = 'row entry-tools';
   for (const [offset, label] of [[-1,'上移'],[1,'下移']]) {
     const move = button(label, () => {
       const destination = index + offset;
+      beforeChange?.();
       [array[index], array[destination]] = [array[destination], array[index]];
       redraw(destination);
     });
@@ -822,6 +840,7 @@ function entryTools(container, array, index, title, redraw) {
   }
   controls.append(button('刪除', async () => {
     if (!await confirmDelete(title)) return;
+    beforeChange?.();
     array.splice(index,1);
     redraw();
   }, 'danger quiet'));
@@ -963,14 +982,16 @@ function executionFields(parent, value, specs, data, onChange = () => {}) {
     }
     onChange();
   };
+  renderField(fields,specs.role,value,'role',['role'],data);
+  fields.lastElementChild.addEventListener('input',onChange);
   const redraw = renderAssignmentPeople(fields,value,specs,data,refresh);
-  for (const key of ['time','deadline']) {
+  for (const key of ['time','deadline','note']) {
     renderField(fields,specs[key],value,key,[key],data);
     fields.lastElementChild.addEventListener('input',onChange);
   }
   const options = node('details');
-  options.append(node('summary','角色、地點及階段'));
-  for (const key of ['role','status','place','phase']) {
+  options.append(node('summary','指派狀態、地點及階段'));
+  for (const key of ['status','place','phase']) {
     renderField(options,specs[key],value,key,[key],data);
     options.lastElementChild.addEventListener('input',() => { refresh(); redraw(); });
     if (key === 'status') status = options.lastElementChild.querySelector('select');
@@ -1013,6 +1034,27 @@ function pinTeamRow(data, entry) {
   changeDetailKey(data,entry.key,key);
   entry.key = key;
   entry.target.sourceId = value.id;
+}
+
+function pinTeamLayout(data, team) {
+  const layouts = [data.executionLayout,...scheduleEvents(data).map(({detailLayout}) => detailLayout)];
+  const keys = new Set(layouts.filter(Boolean).flatMap(({order,omitted,detached}) =>
+    [...(order || []),...(omitted || []),...(detached || [])]));
+  const mapped = new Map();
+  const periods = team.periods.filter(({hidden}) => !hidden);
+  periods.forEach((period,periodIndex) => {
+    let itemIndex = 0;
+    period.items.forEach((item,index) => {
+      if (item?.hidden) return;
+      const key = ['team',team.id,periodIndex,itemIndex++].join(':');
+      if (item?.id || !keys.has(key)) return;
+      const value = typeof item === 'string' ? { text:item } : item;
+      value.id = 'item-' + crypto.randomUUID();
+      period.items[index] = value;
+      mapped.set(key,'work:' + value.id);
+    });
+  });
+  if (mapped.size) remapDetailKeys(data,(key) => mapped.get(key) || key);
 }
 
 function detailRowTools(row, layout, rows, entry, redraw, pin) {
@@ -1403,13 +1445,7 @@ function renderEventWork(parent, event, data, target) {
             if (!destination) return;
             useStructured();
             pinRemainingWork(reference.period,entry);
-            reference.period.items.splice(reference.index,1);
-            const period = destination.periods.find((period) => Boolean(period.hidden) === Boolean(reference.period.hidden) &&
-              period.scheduleId === reference.period.scheduleId && period.label === reference.period.label);
-            if (period) period.items.push(value);
-            else destination.periods.push({ label:reference.period.label,
-              ...(reference.period.hidden ? { hidden:true } : {}),
-              ...(reference.period.scheduleId ? { scheduleId:reference.period.scheduleId } : {}),items:[value] });
+            moveTeamWork(reference.period,reference.index,destination);
             draw(entry.key);
           });
         }
@@ -1576,20 +1612,44 @@ function editLegacyReception(index) {
 }
 
 function removeDeletedWorkLinks(data, previous) {
-  const ids = new Set(teamWorkEntries(data).flatMap(({value}) => value?.id ? [value.id] : []));
-  const removed = new Set(teamWorkEntries(previous).flatMap(({value}) => value?.id && !ids.has(value.id) ? [value.id] : []));
-  if (removed.size) for (const event of scheduleEvents(data)) {
-    if (event.work) event.work = event.work.filter(({workId}) => !removed.has(workId));
-  }
-  const assignments = new Set(optionsFor('assignment',data).map(([id]) => id));
+  const workIds = new Set(teamWorkEntries(data).map(({value}) => value?.id).filter(Boolean));
+  const events = scheduleEvents(data);
+  const assignments = new Set([...workIds,...events.flatMap(({work}) =>
+    (work || []).filter(({workId}) => !workId).map(({id}) => id))]);
   const cues = new Set(data.avCues.map(({id}) => id));
   const cameras = new Set(data.cameraPositions.map(({id}) => id));
   const teams = new Set(teamCollections(data).flat().map(({id}) => id));
+  for (const event of events) {
+    if (event.guideTeamIds) event.guideTeamIds = event.guideTeamIds.filter((id) => teams.has(id));
+    if (event.work) {
+      event.work = event.work.filter(({workId}) => !workId || workIds.has(workId));
+      for (const item of event.work) if (item.teamId && !teams.has(item.teamId)) delete item.teamId;
+    }
+  }
+  if (!teams.has(data.photoGroups.assistantTeamId)) delete data.photoGroups.assistantTeamId;
   for (const item of data.ceremony.items) {
     if (item.workIds) item.workIds = item.workIds.filter((id) => assignments.has(id));
     if (item.cueIds) item.cueIds = item.cueIds.filter((id) => cues.has(id));
     if (item.cameraIds) item.cameraIds = item.cameraIds.filter((id) => cameras.has(id));
     if (item.teamIds) item.teamIds = item.teamIds.filter((id) => teams.has(id));
+  }
+  const eventIds = new Set(events.map(({id}) => id));
+  const removed = new Map(scheduleEvents(previous).filter(({id}) => !eventIds.has(id)).map(({id,time}) => [id,time]));
+  if (!removed.size) return;
+  data.keyTimes = data.keyTimes.filter(({scheduleId}) => !removed.has(scheduleId));
+  const periods = teamCollections(data).flat().flatMap(({periods}) => periods);
+  for (const entry of [...data.reception.times,...data.cleanup.keyTimes,...periods]) {
+    if (!removed.has(entry.scheduleId)) continue;
+    const time = removed.get(entry.scheduleId);
+    if ('time' in entry) entry.time = time;
+    else if (!entry.label.startsWith(time + '　') && entry.label !== time) entry.label = time + '　' + entry.label;
+    delete entry.scheduleId;
+  }
+  for (const [reference,target] of [['startEventId','start'],['endEventId','targetEnd']]) {
+    if (!removed.has(data.ceremony[reference])) continue;
+    const time = removed.get(data.ceremony[reference]);
+    data.ceremony[target] = reference === 'endEventId' ? time + '（目標時間）' : time;
+    delete data.ceremony[reference];
   }
 }
 
@@ -1669,11 +1729,56 @@ function renderReferenceImages(parent, period, preferred) {
   if (preferred) transaction.focus = title;
 }
 
+function moveTeamWork(source,index,destination) {
+  const [value] = source.items.splice(index,1);
+  const period = destination.periods.find((item) => Boolean(item.hidden) === Boolean(source.hidden) &&
+    item.scheduleId === source.scheduleId && item.label === source.label &&
+    item.leaderId === source.leaderId && same(item.memberIds,source.memberIds));
+  if (period) period.items.push(value);
+  else {
+    const { label, hidden, scheduleId, leaderId, memberIds } = source;
+    destination.periods.push({
+      label, hidden, scheduleId, leaderId, ...(memberIds ? { memberIds:[...memberIds] } : {}), items:[value]
+    });
+  }
+}
+
+function renderWorkScheduleLink(parent,data,value,update) {
+  const events = scheduleEvents(data);
+  const linked = value.id && events.find(({work}) => work?.some(({workId}) => workId === value.id));
+  const label = node('label');
+  label.className = 'field';
+  const select = node('select');
+  select.append(new Option('沿用工作時段',''),new Option('僅保留於工作指南','detached'));
+  for (const [id,title] of optionsFor('event',data)) select.append(new Option(title,id));
+  select.value = linked?.id || (value.detailManaged ? 'detached' : '');
+  select.onchange = () => {
+    update();
+    let reference;
+    for (const event of events) {
+      const index = event.work?.findIndex(({workId}) => workId === value.id) ?? -1;
+      if (index >= 0) [reference] = event.work.splice(index,1);
+    }
+    const event = events.find(({id}) => id === select.value);
+    if (event) {
+      (event.work ||= []).push(reference || { id:'item-' + crypto.randomUUID(),workId:value.id });
+      if (event.detailLayout?.detached) {
+        event.detailLayout.detached = event.detailLayout.detached.filter((key) => key !== 'work:' + value.id);
+      }
+    }
+    if (select.value) value.detailManaged = true;
+    else delete value.detailManaged;
+  };
+  label.append(node('span','連結至總流程詳細分工'),select);
+  parent.append(label);
+}
+
 function renderTeamWork(parent, team, data, preferred) {
   const section = node('section');
   section.className = 'editor-section';
   const periods = node('div');
   periods.className = 'periods';
+  const pinLayout = () => pinTeamLayout(data,team);
   function draw(openIndex, taskIndex) {
     periods.replaceChildren();
     if (!team.periods.length) periods.append(node('p','尚無工作內容。'));
@@ -1707,30 +1812,52 @@ function renderTeamWork(parent, team, data, preferred) {
             summary.textContent = (value.hidden ? '已隱藏 · ' : '') + (namesIn(value.role || value.text,data) || '新工作／角色');
             if (assigned.length) summary.textContent += '｜' + assigned.join('、');
           };
-          const field = textEditor('工作說明',namesIn(value.text,data),(text) => {
-            value.text = text;
-            period.items[task] = value;
-            taskTitle();
-          },true);
-          const label = node('label');
-          label.className = 'toggle';
-          const visible = node('input');
-          visible.type = 'checkbox';
-          visible.checked = !value.hidden;
-          visible.onchange = () => { value.hidden = !visible.checked; period.items[task] = value; taskTitle(); };
-          label.append(visible,node('span','顯示於網站'));
-          details.append(summary,field.field,label);
-          const fields = periodSpec.items.item.fields;
-          executionFields(details,value,fields,data,() => {
-            value.id ||= fresh(fields.id);
-            period.items[task] = value;
-            taskTitle();
-          });
+          details.append(summary);
           taskTitle();
-          entryTools(details,period.items,task,summary.textContent || '工作',renderTasks);
+          const fill = () => {
+            const fields = periodSpec.items.item.fields;
+            const update = () => {
+              if (!value.id) {
+                pinLayout();
+                value.id = period.items[task]?.id || fresh(fields.id);
+              }
+              period.items[task] = value;
+              taskTitle();
+            };
+            const field = textEditor('工作說明',namesIn(value.text,data),(text) => { value.text = text; update(); },true);
+            details.append(field.field);
+            renderField(details,fields.hidden,value,'hidden',['hidden'],data);
+            details.lastElementChild.addEventListener('input',pinLayout,true);
+            details.lastElementChild.addEventListener('input',update);
+            executionFields(details,value,fields,data,update);
+            renderWorkScheduleLink(details,data,value,update);
+            const move = node('details');
+            const destination = node('select');
+            destination.setAttribute('aria-label','選擇工作組別');
+            destination.append(new Option('目前組別',''),...optionsFor('team',data)
+              .filter(([id]) => id !== team.id).map(([id,caption]) => new Option(caption,id)));
+            const moveButton = button('移至所選組別',() => {
+              const group = teamCollections(data).flat().find(({id}) => id === destination.value);
+              if (!group) return;
+              pinLayout();
+              update();
+              moveTeamWork(period,task,group);
+              renderTasks();
+              list.before(node('p','已將工作移至「' + namesIn(group.name,data) + '」。套用修改後可從該組繼續編輯。'));
+            });
+            moveButton.disabled = true;
+            destination.onchange = () => { moveButton.disabled = !destination.value; };
+            move.append(node('summary','更改工作組別'),destination,moveButton);
+            details.append(move);
+            entryTools(details,period.items,task,summary.textContent || '工作',renderTasks,pinLayout);
+            return field.control;
+          };
+          if (details.open) transaction.focus = fill();
+          else details.addEventListener('toggle',() => {
+            if (details.open && details.childElementCount === 1) fill();
+          });
           li.append(details);
           list.append(li);
-          if (details.open) transaction.focus = field.control;
         });
       };
       const when = textEditor('時段或時間',namesIn(period.label,data),(text) => { period.label = text; updateTitle(); });
@@ -1754,10 +1881,10 @@ function renderTeamWork(parent, team, data, preferred) {
       const showPeriod = node('input');
       showPeriod.type = 'checkbox';
       showPeriod.checked = !period.hidden;
-      showPeriod.onchange = () => { period.hidden = !showPeriod.checked; updateTitle(); };
+      showPeriod.onchange = () => { pinLayout(); period.hidden = !showPeriod.checked; updateTitle(); };
       show.append(showPeriod,node('span','整個時段顯示於網站'));
       options.append(linkField,show);
-      entryTools(options,team.periods,index,'這個工作時段',draw);
+      entryTools(options,team.periods,index,'這個工作時段',draw,pinLayout);
       preview.append(when.field,list,button('新增工作／角色',() => {
         const id = model.schema.fields.teams.item.fields.periods.item.fields.items.item.fields.id;
         period.items.push(id ? { id:fresh(id), text:'' } : { text:'' });
@@ -1997,16 +2124,6 @@ function editRecord(area, id, field, target = {}, create = false) {
       const tools = parent.querySelector(':scope > .entry-tools');
       tools?.remove();
       if (next === undefined) {
-        if (area === 'event' && record.reception) {
-          data.keyTimes = data.keyTimes.filter(({ scheduleId }) => scheduleId !== id);
-          for (const entry of [...data.reception.times, ...data.cleanup.keyTimes,
-            ...teamCollections(data).flatMap((teams) => teams.flatMap(({ periods }) => periods))]) {
-            if (entry.scheduleId !== id) continue;
-            if ('time' in entry) entry.time = record.time;
-            else entry.label = record.time + '　' + entry.label;
-            delete entry.scheduleId;
-          }
-        }
         parent.replaceChildren(node('p','此項目將從草稿刪除。請套用修改。'));
       } else entryTools(parent, list, next, titleFor(record,spec,next,data), refreshTools);
     };
@@ -2016,10 +2133,6 @@ function editRecord(area, id, field, target = {}, create = false) {
       parent.append(controls);
       const redraw = (next) => {
         if (next === undefined) {
-          if (data.reception.groups === list) for (const event of scheduleEvents(data)) {
-            if (event.guideTeamIds) event.guideTeamIds = event.guideTeamIds.filter((teamId) => teamId !== id);
-            for (const work of event.work || []) if (work.teamId === id) delete work.teamId;
-          }
           parent.replaceChildren(node('p','此組別將從草稿刪除。已編入總流程的獨立工作仍會保留。請套用修改。'));
         }
         else {
@@ -2332,6 +2445,11 @@ get('advanced').onclick = () => {
       session = null;
       renderPreview();
     }],
+    ...(model.published ? [['驗證目前公開版本',() => {
+      dismissPanel();
+      lastPublication = { version:model.published.version, verified:null, existing:true };
+      return perform(() => verifyPublication(lastPublication),'公開驗證失敗');
+    }]] : []),
     ['內部備註',() => edit('內部備註',(parent,data) => {
       renderField(parent,model.schema.fields.privateNotes,data,'privateNotes',['privateNotes'],data);
       const sections = [
@@ -2538,8 +2656,7 @@ async function verifyPublication(release) {
   let result;
   try {
     if (!release.data) {
-      const saved = await rpc('export',{ version:release.version });
-      release.data = await rpc('preview',{ data:saved.data });
+      release.data = await rpc('publishedPreview',{ version:release.version });
     }
     result = await checkPublicVersion(release);
     if (result.error === '預覽尚未連線' || Number.isSafeInteger(result.version) && result.version < release.version) {
@@ -2552,11 +2669,12 @@ async function verifyPublication(release) {
   release.verified = result.matches === true;
   updateState();
   if (release.verified) {
-    message('發布成功，已確認公開網站取得這次更新。');
+    message(release.existing ? '已確認公開網站與發布版本 v' + release.version + ' 一致。' :
+      '發布成功，已確認公開網站取得這次更新。');
     return;
   }
   const reason = result.error || (result.version > release.version ? '公開端已有較新的版本' : '公開資料與這次發布的版本或內容不同');
-  message('發布已寫入，公開驗證失敗。' + reason + '。',true);
+  message((release.existing ? '公開驗證失敗。' : '發布已寫入，公開驗證失敗。') + reason + '。',true);
 }
 get('verify-again').onclick = () => perform(() => verifyPublication(lastPublication),'公開驗證失敗');
 

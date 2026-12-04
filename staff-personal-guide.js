@@ -56,7 +56,7 @@ const staffPersonalGuide = (() => {
       const sortClock = clock ?? (linked?.reception ? linked.prior : null);
       const clockStage = sortClock === null ? 7
         : anchors.reduce((index, [next, start]) => start !== undefined && sortClock >= start ? next : index, 0);
-      let stage = (reception || linked?.reception) && clockStage !== 5 ? 6 : clockStage;
+      let stage = (linked ? linked.reception : reception) && clockStage !== 5 ? 6 : clockStage;
       if (stage === 7) stage = phase(label);
       if (stage === 7 && linked && !linked.timeOnly) stage = phase(linked.title || linked.time);
       if (stage === 7 && linked) stage = phase(linked.time || "");
@@ -156,7 +156,7 @@ const staffPersonalGuide = (() => {
   function build(data, personId, { guideByTeam = new Map(), guideByManager = new Map(), execution } = {}) {
     const names = namesFor(data.people || []);
     if (!names.byId.has(personId)) return null;
-    const flow = timeline((data.schedule || []).filter((day) => !day.hidden));
+    const flow = execution?.timeline || timeline((data.schedule || []).filter((day) => !day.hidden));
     const settings = data.sections || {};
     const teams = settings.teams ? [] : (data.teams || []).filter((team) => !team.hidden);
     const handoffs = settings.teams ? [] : (data.assignments || []).filter((item) => !item.hidden && item.personId === personId);
@@ -190,9 +190,11 @@ const staffPersonalGuide = (() => {
       const content = names.display(text);
       const place = options.place || "";
       const deadline = options.deadline || "";
-      const key = [kind, compact(content), timing.when, place, deadline].join("\0");
+      const note = options.note || "";
+      const key = [kind, compact(content), timing.when, place, deadline, note].join("\0");
       const previous = rows.get(key);
-      if (!previous) rows.set(key, { ...timing, kind, scopes: [scope], text: content, place, ...(deadline ? { deadline } : {}) });
+      if (!previous) rows.set(key, { ...timing, kind, scopes: [scope], text: content, place,
+        ...(deadline ? { deadline } : {}), ...(note ? { note:names.display(note) } : {}) });
       else if (!previous.scopes.some(({ title }) => title === scope.title)) previous.scopes.push(scope);
     }
 
@@ -262,7 +264,7 @@ const staffPersonalGuide = (() => {
           const slot = execution?.programByWork?.get(item?.id);
           const timing = { ...options, scheduleId: slot?.eventId || assignment?.scheduleId || period.scheduleId, fallback,
             programOrder:slot?.index,time:item?.time || slot?.item.time,timeStatus:!item?.time && slot?.item.timeStatus,
-            deadline:item?.deadline, place: assignment?.place || (!settings.venues ? item?.place || team.place : "") };
+            deadline:item?.deadline, note:item?.note, place: assignment?.place || (!settings.venues ? item?.place || team.place : "") };
           const effective = roster.workAssignment(item,period);
           const assigned = roster.assignedPeople(effective);
           const when = item?.phase || slot?.item.trigger || slot?.item.title ||

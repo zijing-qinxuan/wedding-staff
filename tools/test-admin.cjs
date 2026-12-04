@@ -266,8 +266,10 @@ function simulate() {
     SpreadsheetApp: { openById: (id) => { assert.equal(id, properties.STAFF_SHEET_ID); return book; }, flush() {} }
   };
   const rpc = vm.runInNewContext([schema, admin, receptionUpdate, ceremonyUpdate, "adminRequest"].join("\n"), context);
+  const cache = new Map();
   const doGet = vm.runInNewContext(reader + "\ndoGet", {
     PropertiesService,
+    CacheService: { getScriptCache: () => ({ get:key => cache.get(key), put:(key,value) => cache.set(key,value) }) },
     Sheets: { Spreadsheets: { Values: { get(id, range) {
       assert.equal(id, properties.STAFF_SHEET_ID);
       ranges.push(range);
@@ -1022,4 +1024,124 @@ test("individual and period assignments remain independent through save, preview
   const hidden = server.rpc("preview",{data:draft});
   assert(!assignment(hidden,"ya-lin").tasks.some((item) => item.text === text));
   assert(savedPublish.history.some(({version}) => version === release.published.version));
+});
+
+test("publish returns the exact public snapshot, and a warm read still checks for a new release", () => {
+  const server = simulate();
+  const draft = newDraft();
+  draft.privateNotes = "private-sentinel";
+  draft.photoGroups.hostId = "you-lei";
+  const initial = server.rpc("initialize",{ revision:0,data:draft });
+  assert.equal(initial.preview.photoGroups.status,"confirmed");
+  assert.equal(initial.preview.photoGroups.host,undefined);
+  assert.equal(initial.preview.privateNotes,undefined);
+  const first = server.rpc("publish",{ revision:initial.revision });
+  assert.deepEqual(first.preview,server.rpc("publishedPreview",{ version:first.revision }));
+  assert.deepEqual(first.preview,server.json().data);
+  server.ranges.length = 0;
+  assert.deepEqual(first.preview,server.json().data);
+  assert.equal(server.ranges.length,1);
+  assert.match(server.ranges[0],/A2:C$/);
+  const saved = server.rpc("save",{ revision:first.revision,
+    data:{ ...first.draft,weddingInfo:{ ...first.draft.weddingInfo,title:"下一版" } } });
+  assert.equal(server.json().version,first.revision);
+  assert.equal(saved.preview.weddingInfo.title,"下一版");
+  assert.deepEqual(saved.preview,server.rpc("load").preview);
+  const second = server.rpc("publish",{ revision:saved.revision });
+  assert.equal(server.json().version,second.revision);
+  assert.deepEqual(second.preview,server.json().data);
+  server.login("anonymous");
+  assert.throws(() => server.rpc("publishedPreview",{ version:second.revision }),/無管理權限|沒有管理權限/);
+});
+
+test("deleting ordinary ceremony events and teams cleans up references without discarding independent work", () => {
+  const original = newDraft();
+  original.teams[0].periods[0].scheduleId = "staff-arrival";
+  const event = original.schedule.flatMap(day => day.events).find(item => item.id === "ceremony-target");
+  event.guideTeamIds = ["hall-a-ushers"];
+  event.work = [{ id:"unlinked-after-delete",teamId:"hall-a-ushers",text:"保留既有工作" }];
+  const edited = clone(original);
+  edited.teams = edited.teams.filter(item => item.id !== "hall-a-ushers");
+  for (const day of edited.schedule) day.events = day.events.filter(({id}) => id !== 'staff-arrival');
+  const editor = read("apps-script/admin/Editor.html").split("<script>")[1].split("</script>")[0].replace(/\nreload\(\);\s*$/,"");
+  const reconcile = vm.runInNewContext(editor + "\nremoveDeletedWorkLinks",{
+    document:{ getElementById:() => ({ addEventListener(){} }) },window:{ addEventListener(){} }
+  });
+  reconcile(edited,original);
+  api.validateStaff_(edited);
+  const remaining = edited.schedule.flatMap(day => day.events).find(item => item.id === event.id);
+  assert.deepEqual(remaining.guideTeamIds,[]);
+  assert.equal(remaining.work[0].text,"保留既有工作");
+  assert.equal(remaining.work[0].teamId,undefined);
+  assert(!edited.keyTimes.some(item => item.scheduleId === "staff-arrival"));
+});
+
+test("public clients share an in-flight request and never replace a newer stored release", async () => {
+  const server = simulate();
+  const start = server.rpc("initialize",{ revision:0,data:newDraft() });
+  server.rpc("publish",{ revision:start.revision });
+  const payload = server.json();
+  let requests = 0, cache;
+  const window = { weddingStaffConfig:{publishedUrl:"https://script.google.com/macros/s/test/exec"} };
+  window.parent = window;
+  vm.runInNewContext(read("public-data.js"),{
+    window,location:{hash:""},URL,AbortController,setTimeout:()=>{},clearTimeout:()=>{},
+    fetch:async () => { requests++; return { ok:true,json:async () => payload }; },
+    localStorage:{ getItem:()=>cache,setItem:(_,value)=>{ cache=value; } }
+  });
+  const source = window.weddingStaffSource;
+  await Promise.all([source.getLatest(),source.getLatest()]);
+  assert.equal(requests,1);
+  source.remember({ ...payload,version:payload.version + 1 });
+  source.remember(payload);
+  assert.equal(source.readCache().version,payload.version + 1);
+  await source.getLatest();
+  assert.equal(requests,2);
+});
+
+test("editing team work preserves older timeline visibility keys and period assignments", () => {
+  const draft = newDraft();
+  const team = draft.teams.find(({id}) => id === "hall-a-ushers");
+  const event = draft.schedule.flatMap(({events}) => events).find(({id}) => id === "staff-arrival");
+  const source = {
+    label:"上午準備", scheduleId:event.id, leaderId:"qiong-zhi", memberIds:["ya-lin"],
+    items:["舊版工作","已從總流程隱藏"]
+  };
+  team.periods = [source];
+  event.detailLayout = { omitted:["team:hall-a-ushers:0:1"] };
+  const editor = read("apps-script/admin/Editor.html").split("<script>")[1].split("</script>")[0].replace(/\nreload\(\);\s*$/,"");
+  const { pinTeamLayout, moveTeamWork } = vm.runInNewContext(editor + "\n({ pinTeamLayout, moveTeamWork })",{
+    document:{ getElementById:() => ({ addEventListener(){} }) },window:{ addEventListener(){} },
+    crypto:require("node:crypto")
+  });
+  pinTeamLayout(draft,team);
+  const original = source.items[1];
+  source.items.reverse();
+  assert.equal(event.detailLayout.omitted[0],"work:" + original.id);
+  const destination = draft.teams.find(({id}) => id === "dessert");
+  moveTeamWork(source,0,destination);
+  const moved = destination.periods.at(-1);
+  assert.equal(moved.items[0].id,original.id);
+  assert.equal(moved.scheduleId,source.scheduleId);
+  assert.equal(moved.leaderId,source.leaderId);
+  assert.deepEqual(clone(moved.memberIds),source.memberIds);
+  api.validateStaff_(draft);
+});
+
+test("a banquet team can work during a ceremony event without reclassifying the event", () => {
+  const draft = newDraft();
+  const event = draft.schedule.flatMap(({events}) => events).find(({id}) => id === "staff-arrival");
+  const work = { id:"reception-early-work",text:"協助上午布置",memberIds:["qiong-zhi"] };
+  draft.reception.groups = [{
+    id:"reception-early-team",name:"婚宴布置組",status:"confirmed",memberIds:["qiong-zhi"],
+    periods:[{ label:"上午準備",items:[work] }]
+  }];
+  event.work = [{ id:"reception-early-link",workId:work.id }];
+  const preview = api.publicStaff_(draft);
+  const execution = staffExecution.collect(preview,staffPersonalGuide);
+  const group = execution.groups.find(({eventId}) => eventId === event.id);
+  assert.equal(group.reception,false);
+  assert(group.rows.some((row) => row.work?.id === work.id));
+  const task = staffPersonalGuide.build(preview,"qiong-zhi",{execution}).tasks.find(({text}) => text === work.text);
+  assert.equal(task.order[1],0);
 });

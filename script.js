@@ -22,6 +22,8 @@
   let sharedPersonOpened = false;
   let openPerson;
   let returnPoint;
+  let pendingGuideHash = false;
+  const deferredGuides = new WeakMap();
   const personalDialog = find("personal-guide");
   const imageViewer = find("reference-image-viewer");
   let imageTrigger;
@@ -242,6 +244,7 @@
             target.append(link(guide, "查看大合照場地轉換完整分工"));
           } else target.append(document.createTextNode(workRow.text));
           if (staffRoster.isPending(workRow.work)) target.append(element("span", "muted execution-context", "工作人員待公布"));
+          if (workRow.work?.note) target.append(element("span","muted execution-context",workRow.work.note));
         };
         if (tasks.length === 1) {
           const text = element("p");
@@ -299,6 +302,7 @@
           }
           line.append(row.text);
           if (row.deadline) line.append(element("span","muted execution-context","完成期限 " + row.deadline));
+          if (row.work?.note) line.append(element("span","muted execution-context",row.work.note));
           if (row.target) editAt(line,"工作內容",row.target,"編輯工作");
           step.append(line);
         }
@@ -545,7 +549,7 @@
       });
     }
     getEvents().filter((event) => !event.timeOnly &&
-      (event.guideTeamIds ?? staffOverview[event.id]?.guideTeamIds ?? []).includes(team.id)
+      (event.guideTeamIds ?? (!personalEnabled ? staffOverview[event.id]?.guideTeamIds : undefined) ?? []).includes(team.id)
     ).forEach((event) => {
       const entry = {
         label: event.time + "　" + eventLabel(event.title, event.status),
@@ -587,6 +591,7 @@
           }
           task.append(context);
         }
+        if (row.work?.note) task.append(element("span","muted execution-context",row.work.note));
         editAt(task, "工作內容", target);
       });
       if (items.length) block.append(tasks);
@@ -648,7 +653,10 @@
     detail.id = "guide-" + guide.id;
     detail.setAttribute("name", "staff-guides");
     const title = element("summary", "", guide.title);
-    const body = element("div", "guide-body");
+    return attachGuide(detail,title,(body) => fillGuide(body,guide));
+  }
+
+  function fillGuide(body, guide) {
     if (guide.leader) personParagraph(body, "負責人 ", guide.leader, "", "roster");
     const common = guide.id === "ushers" ? sharedUsherDuties(guide.teams) : [];
     if (common.length) {
@@ -674,8 +682,34 @@
     if (guide.id === "photography" && data.photoGroups) renderPhotos(body);
     if (guide.id === "ushers" || guide.teams.length) renderHandoffs(body, guide);
     if (!data.sections?.allocation) body.append(link("teams", "返回工作分配", "back-to-index"));
-    detail.append(title, body);
+  }
+
+  function attachGuide(detail, title, fill) {
+    detail.append(title);
+    deferredGuides.set(detail,fill);
+    if (source.preview) hydrateGuide(detail);
     return detail;
+  }
+
+  function hydrateGuide(guide) {
+    const fill = deferredGuides.get(guide);
+    if (!fill) return;
+    const body = element("div","guide-body");
+    fill(body);
+    guide.append(body);
+    deferredGuides.delete(guide);
+  }
+
+  function guideTarget(id) {
+    const found = find(id);
+    if (found) return found;
+    const nested = { program:"av", photos:"photography", venues:"chairs-stage", cleanup:"operations",
+      "ushers-floor-plan":"ushers", "stage-floor-plan":"chairs-stage" };
+    const imageTeam = id.match(/^setup-(.+)-[0-9]+$/)?.[1];
+    const guideId = nested[id] ? "guide-" + nested[id] : imageTeam && personalLinks?.guideByTeam.get(imageTeam);
+    const guide = guideId && find(guideId);
+    if (guide) hydrateGuide(guide);
+    return find(id);
   }
 
   function renderHandoffs(body, guide) {
@@ -960,10 +994,8 @@
       for (const team of groups) {
         const guide = element("details", "work-guide");
         guide.id = "reception-team-" + team.id;
-        const body = element("div", "guide-body");
-        renderWork(body, team, { showStorage: false });
-        guide.append(element("summary", "", team.name), body);
-        guides.append(guide);
+        guides.append(attachGuide(guide, element("summary", "", team.name),
+          (body) => renderWork(body,team,{ showStorage:false })));
       }
       parent.append(guides);
     }
@@ -972,10 +1004,11 @@
 
   function openGuideForHash(move = false) {
     const id = location.hash.slice(1);
-    const target = find(id);
-    if (!target) return;
+    const target = guideTarget(id);
+    if (!target) return false;
     const guide = target.closest(".work-guide");
-    if (!guide) return;
+    if (!guide) return false;
+    hydrateGuide(guide);
     for (const item of guide.parentElement.querySelectorAll(":scope > .work-guide")) item.open = item === guide;
     if (target.matches("details.reference")) target.open = true;
     if (move) {
@@ -983,11 +1016,13 @@
       focusTarget.focus({ preventScroll: true });
       target.scrollIntoView({ block: "start" });
     }
+    return true;
   }
 
   function mount(snapshot, published = false) {
+    const firstMount = !data;
     const open = [...document.querySelectorAll(".work-guide[open][id]")].map(({ id }) => id);
-    const references = source.preview ? [...document.querySelectorAll("details.reference[open][id]")].map(({ id }) => id) : [];
+    const references = [...document.querySelectorAll("details.reference[open][id]")].map(({ id }) => id);
     data = snapshot;
     personalEnabled = published;
     people = new Map(data.people.map(({ id, name }) => [id, name]));
@@ -1025,9 +1060,14 @@
       find(id).hidden = !visibility[id];
       document.querySelector(".site-nav a[href='#" + id + "']").hidden = !visibility[id];
     });
-    for (const id of open) if (find(id)) find(id).open = true;
+    for (const id of open) {
+      const guide = find(id);
+      if (guide) { hydrateGuide(guide); guide.open = true; }
+    }
     for (const id of references) if (find(id)) find(id).open = true;
-    if (!source.preview) openGuideForHash(true);
+    if (!source.preview && (firstMount || published && pendingGuideHash)) {
+      pendingGuideHash = !openGuideForHash(true) && Boolean(location.hash) && !published;
+    }
     if (personalDialog.open) {
       if (!personalEnabled || !people.has(openPerson)) personalDialog.close();
       else showPerson(openPerson);
@@ -1040,7 +1080,12 @@
     }
   }
 
-  window.addEventListener("hashchange", () => openGuideForHash(true));
+  window.addEventListener("hashchange", () => {
+    pendingGuideHash = !openGuideForHash(true) && Boolean(location.hash) && !personalEnabled;
+  });
+  document.addEventListener("toggle",(event) => {
+    if (event.target.matches(".work-guide[open]")) hydrateGuide(event.target);
+  },true);
   find("guide-list").addEventListener("toggle", (event) => {
     const guide = event.target;
     if (!guide.matches(".work-guide[open]")) return;
@@ -1097,7 +1142,7 @@
       guide.roles.forEach(({ title, target, labels }) => {
         const item = element("li", "");
         item.append(element("strong", "", title), document.createTextNode("　" + labels.join("、")));
-        if (target && find(target)) {
+        if (target && guideTarget(target)) {
           const full = link(target, "查看完整組別指南");
           full.setAttribute("aria-label", "查看" + title + "完整指南");
           item.append(full);
@@ -1128,6 +1173,7 @@
         paragraph(duty, [task.scopes.map(({ title }) => title).join("、"), task.kind, task.place,
           task.deadline && "完成期限 " + task.deadline].filter(Boolean).join(" · "), "muted");
         paragraph(duty, task.text);
+        paragraph(duty,task.note,"muted");
         duties.append(duty);
       }
       body.append(rows);
@@ -1224,7 +1270,7 @@
   function showStatus(failure = "") {
     const published = cached ? "更新時間 " + new Date(cached.updatedAt).toLocaleString("zh-TW", {
       timeZone: "Asia/Taipei", hour12: false
-    }) : "備用資料更新 " + staffFallbackUpdatedOn;
+    }) + " · v" + cached.version : "備用資料更新 " + staffFallbackUpdatedOn;
     status.textContent = failure ? failure + "，顯示" + (cached ? "最近快取・" : "") + published : published;
   }
   if (source.preview) {
@@ -1254,21 +1300,26 @@
   if (source.enabled) {
     let checkedAt = 0;
     let refreshing = false;
+    function showNewer(latest) {
+      if (cached && latest.version <= cached.version) return;
+      mount(latest.data,true);
+      cached = latest;
+    }
     async function refreshData() {
       if (refreshing) return;
       refreshing = true;
       refresh.disabled = true;
-      const previous = cached;
       try {
         const latest = await source.getLatest();
+        const stored = source.readCache();
+        if (stored && stored.version > latest.version) showNewer(stored);
         if (cached && latest.version < cached.version) throw new Error("版本早於快取");
-        if (!cached || cached.version !== latest.version) mount(latest.data, true);
-        cached = latest;
+        showNewer(latest);
         source.remember(latest);
         showStatus();
       } catch (error) {
-        const fallback = previous?.data || weddingData;
-        if (data !== fallback) mount(fallback, Boolean(previous));
+        const fallback = cached?.data || weddingData;
+        if (data !== fallback) mount(fallback, Boolean(cached));
         showStatus(error?.code === "PUBLISHED_UNAVAILABLE" ? error.message : "無法取得最新資料");
       } finally {
         checkedAt = Date.now();
@@ -1277,13 +1328,25 @@
       }
     }
     function refreshWhenVisible() {
-      if (!document.hidden && Date.now() - checkedAt > 60000) refreshData();
+      if (!document.hidden && navigator.onLine && Date.now() - checkedAt > 60000) refreshData();
     }
     refresh.hidden = false;
     refresh.addEventListener("click", refreshData);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     window.addEventListener("focus", refreshWhenVisible);
     window.addEventListener("online", refreshData);
+    window.addEventListener("pageshow", (event) => { if (event.persisted) refreshWhenVisible(); });
+    window.addEventListener("storage", () => {
+      const stored = source.readCache();
+      if (!stored || stored.version <= (cached?.version || 0)) return;
+      try {
+        showNewer(stored);
+        showStatus();
+      } catch {
+        mount(cached?.data || weddingData,Boolean(cached));
+        showStatus("無法讀取新版快取");
+      }
+    });
     setInterval(refreshWhenVisible, 120000);
     refreshData();
   }

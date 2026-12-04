@@ -31,6 +31,13 @@ function adminRequest(action, input) {
     case 'preview':
       validateStaff_(payload.data);
       return publicStaff_(linkStaffNames_(payload.data));
+    case 'publishedPreview': {
+      const target = sheet();
+      const rows = staffRows_(target);
+      const entry = rows.filter((row) => row.action === 'publish').pop();
+      if (!entry || payload.version !== entry.revision) throw new Error('目前的發布版本已變更，請先重新讀取。');
+      return readSnapshot_(target,entry,5 + STAFF_CHUNKS);
+    }
     case 'receptionWarnings':
       validateStaff_(payload.data);
       return receptionWarnings_(payload.data);
@@ -123,20 +130,38 @@ function staffRows_(sheet) {
   });
 }
 
-function readPrivate_(sheet, entry) {
+function readSnapshot_(sheet, entry, column) {
   if (!entry) return null;
-  const cells = sheet.getRange(entry.row, 5, 1, STAFF_CHUNKS).getValues()[0];
-  return JSON.parse(cells.filter(Boolean).map((cell) => cell.slice(2)).join(''));
+  const cells = sheet.getRange(entry.row, column, 1, STAFF_CHUNKS).getValues()[0];
+  const chunks = cells.filter(Boolean);
+  if (!chunks.length || !chunks.every((cell) => typeof cell === 'string' && cell.startsWith('j:'))) {
+    throw new Error('版本快照無法讀取，請確認版本表內容。');
+  }
+  return JSON.parse(chunks.map((cell) => cell.slice(2)).join(''));
 }
 
-function staffState_(sheet, rows = staffRows_(sheet)) {
+function readPrivate_(sheet, entry) {
+  return readSnapshot_(sheet,entry,5);
+}
+
+function staffState_(sheet, rows = staffRows_(sheet), snapshot) {
   const last = rows[rows.length - 1];
+  const draft = snapshot ? snapshot.draft : readPrivate_(sheet, last);
+  let preview = snapshot?.preview || null;
+  if (!snapshot && draft) {
+    try {
+      preview = publicStaff_(draft);
+    } catch (_) {
+      // Older drafts must remain accessible for export even if preview validation fails.
+    }
+  }
   const history = rows.filter(({ action }) => action === 'publish').reverse().map(
     ({ revision, updatedAt, summary }) => ({ version: revision, updatedAt, summary })
   );
   return {
     revision: last?.revision || 0,
-    draft: readPrivate_(sheet, last),
+    draft,
+    preview,
     draftUpdatedAt: last?.updatedAt || null,
     published: history[0] || null,
     history
@@ -184,14 +209,14 @@ function changeStaff_(action, payload) {
       summary = '還原發布版本 v' + source.revision + ' 至草稿';
     } else if (action === 'publish') {
       draft = readPrivate_(sheet, last);
-      published = publicStaff_(draft);
       summary = typeof payload.summary === 'string' ? payload.summary.trim().slice(0, 160) : '';
     } else {
       draft = payload.data;
       validateStaff_(draft);
       draft = linkStaffNames_(draft);
     }
-    validateStaff_(draft);
+    const preview = publicStaff_(draft);
+    if (action === 'publish') published = preview;
     const entry = {
       revision: rows.length + 1, action, updatedAt: new Date().toISOString(),
       summary, row: rows.length + 2
@@ -205,7 +230,7 @@ function changeStaff_(action, payload) {
     if (entry.row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 200);
     sheet.getRange(entry.row, 1, 1, STAFF_WIDTH).setValues([record]);
     SpreadsheetApp.flush();
-    return staffState_(sheet, [...rows, entry]);
+    return staffState_(sheet, [...rows, entry], { draft, preview });
   } finally {
     lock.releaseLock();
   }

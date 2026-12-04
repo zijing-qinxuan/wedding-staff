@@ -38,6 +38,8 @@
 
   function remember(payload) {
     if (preview || !enabled || !published(payload)) return;
+    const current = readCache();
+    if (current && current.version >= payload.version) return;
     try { localStorage.setItem(key, JSON.stringify(payload)); } catch { /* Browser storage can be unavailable. */ }
   }
 
@@ -93,8 +95,11 @@
     return payload;
   }
 
+  let inFlight;
   function getLatest() {
-    return preview ? Promise.reject(new Error("預覽模式")) : readPublished();
+    if (preview) return Promise.reject(new Error("預覽模式"));
+    if (!inFlight) inFlight = readPublished().finally(() => { inFlight = null; });
+    return inFlight;
   }
 
   function sameJson(left, right) {

@@ -12,16 +12,9 @@ function doGet(event) {
       while (index >= 0 && rows[index][1] !== 'publish') index--;
       if (index !== -1) {
         const [version, , updatedAt] = rows[index];
-        const row = index + 2;
-        const cells = Sheets.Spreadsheets.Values.get(id, tab + '!Q' + row + ':AB' + row, {
-          valueRenderOption: 'UNFORMATTED_VALUE'
-        }).values?.[0] || [];
-        if (!cells.length || !cells.every((cell) => typeof cell === 'string' && cell.startsWith('j:'))) {
-          throw new Error('Published record is missing.');
-        }
         payload = {
           ok: true, kind: 'wedding-staff-published', version, updatedAt,
-          data: JSON.parse(cells.map((cell) => cell.slice(2)).join(''))
+          data: publishedSnapshot_(id,tab,index + 2,version,updatedAt)
         };
       }
     } catch (_) {
@@ -35,4 +28,25 @@ function doGet(event) {
     return ContentService.createTextOutput(callback + '(' + json + ');').setMimeType(ContentService.MimeType.JAVASCRIPT);
   }
   return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
+}
+
+function publishedSnapshot_(id, tab, row, version, updatedAt) {
+  // The journal is checked for each request. Only the immutable public cells are cached.
+  const key = 'public:' + id + ':' + version + ':' + updatedAt;
+  let cache;
+  try {
+    cache = CacheService.getScriptCache();
+    const cached = cache.get(key);
+    if (cached) return JSON.parse(cached);
+  } catch (_) { /* A cache miss or outage still permits a Sheets read. */ }
+  const cells = Sheets.Spreadsheets.Values.get(id, tab + '!Q' + row + ':AB' + row, {
+    valueRenderOption: 'UNFORMATTED_VALUE'
+  }).values?.[0] || [];
+  if (!cells.length || !cells.every((cell) => typeof cell === 'string' && cell.startsWith('j:'))) {
+    throw new Error('Published record is missing.');
+  }
+  const json = cells.map((cell) => cell.slice(2)).join('');
+  const snapshot = JSON.parse(json);
+  try { cache?.put(key,json,600); } catch (_) { /* Cache size limits do not block reads. */ }
+  return snapshot;
 }

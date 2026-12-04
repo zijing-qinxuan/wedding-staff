@@ -15,7 +15,7 @@ function staffSchema_() {
     leaderId: person('工作負責人', true),
     memberIds: list('工作指定人員', person('人員'), true),
     place: text('工作地點', true), time: text('工作時間', true),
-    deadline: text('工作完成期限', true), phase: text('工作階段', true)
+    deadline: text('工作完成期限', true), phase: text('工作階段', true), note: text('工作補充說明', true)
   };
   const workRole = {
     role: text('角色名稱', true), status: { ...status, label: '指派狀態', optional: true }
@@ -294,7 +294,7 @@ function staffImageUrl_(value) {
 }
 
 function confirmedAssignment_(record) {
-  return record.status === 'pending' && (record.leaderId || record.memberIds?.length || record.operatorId)
+  return record.status === 'pending' && (record.leaderId || record.memberIds?.length || record.operatorId || record.hostId)
     ? 'confirmed' : record.status;
 }
 
@@ -334,7 +334,7 @@ function publicStaff_(data) {
         if (key === 'hidden' || key === 'place' && data.sections?.venues) return;
         if (key === 'summary' && value.onlyTitle) return;
         let input = value[key];
-        if (key === 'status' && (field.fields.phase || field.fields.operatorId)) input = confirmedAssignment_(value);
+        if (key === 'status' && !field.fields.periods) input = confirmedAssignment_(value);
         if ((key === 'host' && value.hostId || key === 'operator' && value.operatorId) &&
             /^待公布[。.]?$/.test(input || '')) return;
         if (key === 'work' && spec.type === 'list' && input) {
@@ -436,7 +436,7 @@ function linkStaffNames_(data) {
     }
     if (field.type === 'object') {
       const result = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item, field.fields[key])]));
-      if (result.status && (field.fields.phase || field.fields.operatorId)) result.status = confirmedAssignment_(result);
+      if (result.status && !field.fields.periods) result.status = confirmedAssignment_(result);
       if (result.hostId && /^待公布[。.]?$/.test(result.host || '')) delete result.host;
       if (result.operatorId && /^待公布[。.]?$/.test(result.operator || '')) delete result.operator;
       return result;

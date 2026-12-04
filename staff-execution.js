@@ -36,7 +36,7 @@ const staffExecution = (() => {
     function add(row) {
       if (!row.text && !row.heading) return;
       const event = flow.events.get(row.scheduleId);
-      const reception = Boolean(event?.reception || row.reception);
+      const reception = Boolean(event ? event.reception : row.reception);
       const position = flow.position(row.time || row.phase || "", { scheduleId: row.scheduleId, time: row.time, reception });
       const stage = position.order[1];
       const key = event ? "event-" + event.id : (reception ? "reception-" : "") + (row.time ? "time-" + row.time : "stage-" + stage);
@@ -49,9 +49,8 @@ const staffExecution = (() => {
       }
       if (!row.text) return;
       const group = groups.get(key);
-      group.reception ||= reception;
       const identity = JSON.stringify([row.text.trim().replace(/[。.]$/, ""), row.team?.id || row.scope,
-        row.time, row.deadline, row.place, row.leaderId, row.memberIds]);
+        row.time, row.deadline, row.place, row.leaderId, row.memberIds,row.work?.note]);
       if (!row.work?.id && group.rows.some((item) => item.identity === identity)) return;
       group.rows.push({ ...row, identity, reception });
     }
@@ -88,7 +87,7 @@ const staffExecution = (() => {
           const row = {
             text: text(item), work: item, team, scope: event.title, place: place(item, team, event.reception),
             leaderId: item.leaderId, memberIds: item.memberIds, scheduleId: event.id,
-            time: item.time, deadline: item.deadline, phase: item.phase, target, key: "event-work:" + item.id, reception: event.reception
+            time: item.time, deadline: item.deadline,note:item.note, phase: item.phase, target, key: "event-work:" + item.id, reception: event.reception
           };
           standalone.push(row);
           registered.set(event.id + "\0" + index, row);
