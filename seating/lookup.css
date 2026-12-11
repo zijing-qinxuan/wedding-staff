@@ -1,0 +1,26 @@
+.seating-page {
+  width: min(100% - 2rem, 35rem);
+  margin-inline: auto;
+  padding-block: clamp(1rem, 5vw, 2.5rem) max(2rem, env(safe-area-inset-bottom));
+  overflow-wrap: anywhere;
+}
+.seating-back { display: inline-flex; align-items: center; min-height: 44px; font-size: .9rem; }
+.seating-page h1 { font: 600 clamp(1.75rem, 6vw, 2.25rem)/1.4 var(--serif); margin-block: .35rem 1.15rem; }
+.seating-search label { display: block; margin-block-end: .35rem; font-weight: 600; }
+.seating-controls { display: flex; gap: .55rem; }
+.seating-controls input, .seating-controls button {
+  min-height: 44px;
+  padding: .4rem .7rem;
+  border: 1px solid var(--rule);
+  border-radius: .35rem;
+  background: var(--surface);
+  color: var(--ink);
+}
+.seating-controls input { flex: 1; min-width: 0; font-size: 1rem; }
+.seating-controls button { flex-shrink: 0; color: var(--gold); white-space: nowrap; }
+.seating-controls button:disabled { opacity: .55; cursor: default; }
+.seating-feedback { margin-block: .65rem .4rem; }
+#seating-results { list-style: none; padding: 0; }
+#seating-results li { padding-block: .7rem; border-block-start: 1px solid var(--line); }
+#seating-results h2 { margin-block-end: .15rem; font-size: 1.05rem; }
+.seating-table { color: var(--gold); font-size: 1.6rem; font-weight: 650; font-variant-numeric: tabular-nums; }

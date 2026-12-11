@@ -47,6 +47,9 @@ h4, h5 { font-size: 1rem; }
   font-weight: 650;
 }
 .nav-scroll a:hover, .nav-scroll a:focus-visible { color: var(--gold); text-decoration: underline; }
+@media (max-width: 359px) {
+  .nav-scroll a { min-width: 0; white-space: normal; }
+}
 
 .page-header { padding-block: clamp(1.05rem, 3.5vw, 2.5rem) .85rem; }
 .page-date { color: var(--gold); font-size: .875rem; letter-spacing: .02em; }
@@ -106,6 +109,18 @@ main > section { padding-block: clamp(.9rem, 3vw, 1.7rem); border-top: 1px solid
 .time-row dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .clock { color: var(--gold); font-variant-numeric: tabular-nums; font-weight: 650; }
 #reception .time-rows { max-width: 39rem; margin-block: .45rem .8rem; }
+.seating-lookup-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: .85rem;
+  margin-block-end: .7rem;
+  border: 1px solid currentColor;
+  border-radius: .35rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.seating-lookup-link:hover { background: var(--surface); }
 .reception-location { font-weight: 650; }
 .reception-part { margin-top: 1rem; }
 .reception-part > h3 { margin-bottom: .45rem; }

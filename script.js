@@ -1274,6 +1274,7 @@
     status.textContent = failure ? failure + "，顯示" + (cached ? "最近快取・" : "") + published : published;
   }
   if (source.preview) {
+    document.querySelectorAll(".seating-link").forEach((link) => { link.hidden = true; });
     find("main-content").hidden = true;
     status.textContent = "等待管理端預覽資料";
     source.previewData((snapshot, select) => {

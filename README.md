@@ -76,3 +76,19 @@ node --check public-data.js
 ```
 
 本機測試以模擬的 Google 服務檢查權限、移轉、過濾、版本衝突、草稿與發布隔離、備份及還原。實際 Google 帳號授權、匿名讀取與跨裝置發布須於初次部署後驗收。公開端使用 Google Sheets API 唯讀範圍及 Apps Script Content Service。[Sheets API 讀取文件](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/get) [Content Service 文件](https://developers.google.com/apps-script/guides/content)
+
+## 婚宴座位查詢
+
+首頁頂部導覽及婚宴安排均連到 `seating/`。查詢頁開啟後才讀取 `data/seating.json`，每次搜尋都在瀏覽器內完成。JSON 是公開檔案，只包含確認出席者的姓名、別名、桌次與同行人數。
+
+### 更新名單
+
+1. 將最新 Excel 留在私人資料夾。確認有名為「賓客名單」的工作表，首列包含姓名、別名、桌次、攜眷及出席。
+2. 在儲存庫根目錄執行 `python3 tools/export-seating.py "/路徑/新版賓客名單.xlsx"`。工具會先驗證，再產生 `data/seating.json`，並輸出筆數、桌數、同行及合計人數。若有問題會指出 Excel 列號，舊 JSON 仍可使用。
+3. 在 GitHub Desktop 只提交更新後的 `data/seating.json` 並推送。待 Pages 更新，打開「座位查詢」核對一筆本次更新的桌次與人數。原始 Excel 和其他含個資的檔案留在私人位置。
+
+### 婚禮後移除
+
+1. 從 `index.html` 移除頂部導覽及婚宴安排的兩個「座位查詢」連結，一併移除 `script.js` 中 Admin 預覽隱藏這兩個連結的設定和 `style.css` 的 `.seating-lookup-link` 樣式。
+2. 刪除 `seating/`、`data/seating.json`、`tools/export-seating.py` 及 `tools/test-seating.cjs`，提交並重新部署。等部署完成後，用無痕視窗確認入口消失，查詢頁與 JSON 直接網址皆回傳 404。
+3. 以 `git log --all -- data/seating.json` 查找舊版。若需清除歷史，另行確認會影響哪些分支及協作者，再依 GitHub 指南重寫並清理訪問途徑。先前下載的副本、fork、搜尋引擎或 CDN 快取也可能保留資料。 [GitHub 的歷史資料清理指引](https://docs.github.com/zh/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)
